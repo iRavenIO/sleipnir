@@ -86,7 +86,7 @@ func call(id, tool string) log.Block {
 func text(s string) log.Block { return log.Block{Type: log.BlockText, Text: s} }
 
 func answer(stop log.Stop, blocks ...log.Block) *log.Assistant {
-	return &log.Assistant{Raw: []byte("raw"), Blocks: blocks, Stop: stop}
+	return &log.Assistant{Raw: digest([]byte("raw")), Blocks: blocks, Stop: stop}
 }
 
 func toolStart(answer uint64, block int, id string) *log.ToolStart {

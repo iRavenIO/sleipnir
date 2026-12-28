@@ -56,7 +56,8 @@ const (
 )
 
 // Block is one block of a message. A text has Text. A tool call has Call, Tool and Args. A tool result has Call, Text
-// and IsError. Thinking has Opaque, the provider's own bytes.
+// and IsError. Thinking has Opaque, the provider's own bytes. When a text or a call of an answer has Opaque too, a door
+// sends that in place of the other members.
 type Block struct {
 	Type BlockType `json:"type"`
 	Text string    `json:"text,omitzero"`
@@ -67,6 +68,8 @@ type Block struct {
 	Args    string `json:"args,omitzero"`
 	IsError bool   `json:"is_error,omitzero"`
 	Opaque  []byte `json:"opaque,omitempty"`
+	// Answer tells the answers in one message apart: blocks of one answer have the same number. It is no part of Bytes.
+	Answer uint64 `json:"-"`
 }
 
 // Part is a part of a request that a mark can stand in.

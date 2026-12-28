@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built. There is no loop yet.** Three parts are here: the log of a run (the Go package `log`), the function that turns a log into the next request (`loop.Messages`), and the first way to a model (the package `door`). The rest of this page says what Sleipnir is going to do.
+**It is being built. There is no loop yet.** Three parts are here: the log of a run (the Go package `log`), the function that turns a log into the next request (`loop.Messages`), and three ways to a model (the package `door`). The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -70,21 +70,29 @@ The files in `loop/testdata` show logs and the requests they give. `go test ./lo
 
 ## The way to a model
 
-A door sends a request to a model and reads the answer as a stream. The first one is `door.NewMessages`, for `anthropic_messages`. An answer is whole or it is an error: when a stream breaks, nothing of it is used.
+A door sends a request to a model and reads the answer as a stream. An answer is whole or it is an error: when a stream breaks, nothing of it is used.
 
-| Why the answer ended | `stop_reason` | May its tool calls run? |
+| Door | In Go | What goes back to the provider |
 |---|---|---|
-| `tools` | `tool_use` | Yes |
-| `done` | `end_turn`, `stop_sequence` | It has none |
-| `length` | `max_tokens`, `server_timeout` | No |
-| `window` | `model_context_window_exceeded` | No |
-| `paused` | `pause_turn` | No |
-| `refused` | `refusal` | No |
-| `invalid` | `schema_enforcement_failed`, one that this program does not know, or one that contradicts the answer | No |
+| `anthropic_messages` | `door.NewMessages` | The thinking, unchanged and in its place |
+| `openai_responses` | `door.NewResponses` | Every item of an answer, unchanged. Each request says `store: false` |
+| `openai_chat` | `door.NewChat` | The texts and the calls. This door has no thinking |
 
-An answer may have at most 5 MiB as it comes over the wire.
+| Why the answer ended | `anthropic_messages` | `openai_responses` | `openai_chat` | May its tool calls run? |
+|---|---|---|---|---|
+| `tools` | `tool_use` | completed, with a call | `tool_calls` | Yes |
+| `done` | `end_turn`, `stop_sequence` | completed | `stop` | It has none |
+| `length` | `max_tokens`, `server_timeout` | `max_output_tokens`, `reasoning_deadline_exceeded` | `length` | No |
+| `window` | `model_context_window_exceeded` | | | No |
+| `paused` | `pause_turn` | | | No |
+| `refused` | `refusal` | `content_filter`, or a refusal in the text | `content_filter`, or a refusal | No |
+| `invalid` | `schema_enforcement_failed` | | `function_call` | No |
 
-For tests there are two stand-ins. `door/fake` is a scripted model in Go. `door/standin` is a scripted provider over HTTP that also refuses what the real one refuses. In a test build the doors reach only `127.0.0.1` and `::1`, so no test calls a real model.
+A cause that this program does not know, or one that contradicts the answer, is `invalid` too.
+
+An answer may have at most 64 MiB as it comes over the wire. Its texts, calls and thinking must fit into one line of the log, which has at most 16 MiB. The log names the bytes of the wire as a blob.
+
+For tests there are two stand-ins. `door/fake` is a scripted model in Go. `door/standin` is a scripted provider over HTTP that speaks the three doors and refuses what the real ones refuse. In a test build the doors reach only `127.0.0.1` and `::1`, so no test calls a real model.
 
 ## What you need
 

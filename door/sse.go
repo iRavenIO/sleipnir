@@ -48,7 +48,7 @@ func readEvents(r io.Reader, raw *bytes.Buffer, take func(data []byte) (done boo
 func readLine(br *bufio.Reader, raw *bytes.Buffer) error {
 	for {
 		part, err := br.ReadSlice('\n')
-		if raw.Len()+len(part) > MaxAnswer {
+		if raw.Len()+len(part) > MaxBody {
 			return ErrTooLong
 		}
 		raw.Write(part)

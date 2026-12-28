@@ -358,17 +358,34 @@ func TestMessages_LongestAnswer(t *testing.T) {
 		// A sign that takes six bytes in JSON, here and in the log.
 		return bytes.Replace(stream, []byte(mark), bytes.Repeat([]byte(`\u0001`), n), 1)
 	}
-	most := (door.MaxAnswer - len(stream)) / 6
-	_, d := open(t, standin.Step{Stream: fill(most)}, standin.Step{Stream: fill(most + 10)})
+	most := (door.MaxBlocks - 100) / 6
+	_, d := open(t, standin.Step{Stream: fill(most)}, standin.Step{Stream: fill(most + 100)})
 	a, err := d.Call(t.Context(), ask(), options, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, err := json.Marshal(log.Assistant{Raw: a.Raw, Blocks: a.Blocks, Stop: a.Stop, Usage: a.Usage})
+	entry, err := json.Marshal(log.Assistant{Raw: strings.Repeat("0", 64), Blocks: a.Blocks, Stop: a.Stop, Usage: a.Usage})
 	if err != nil || len(entry) > log.MaxLine-4096 {
 		t.Errorf("the entry has %d bytes, %v", len(entry), err)
 	}
 	if _, err := d.Call(t.Context(), ask(), options, nil); !errors.Is(err, door.ErrTooLong) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A body without an end is given up, also when nothing of it belongs to the answer.
+func TestMessages_LongestBody(t *testing.T) {
+	line := append(bytes.Repeat([]byte(":"), 1<<20-1), '\n')
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		for sent := 0; sent <= door.MaxBody+8*len(line); sent += len(line) {
+			if _, err := w.Write(line); err != nil {
+				return
+			}
+		}
+	}))
+	defer hs.Close()
+	if _, err := door.NewMessages(hs.URL, "test-key").Call(t.Context(), ask(), options, nil); !errors.Is(err, door.ErrTooLong) {
 		t.Errorf("got %v", err)
 	}
 }
