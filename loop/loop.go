@@ -1,0 +1,217 @@
+package loop
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/iRavenIO/sleipnir/door"
+	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/tool"
+)
+
+// Config is what a run needs from its caller. It is not kept in the log.
+type Config struct {
+	Store log.Store
+	// Keeper is told that a call begins that must not run twice.
+	Keeper log.HeadKeeper
+	Door   door.Door
+	Tools  []tool.Tool
+	// Program is the version of the program.
+	Program string
+	// MaxTokens is the most that one answer may hold.
+	MaxTokens int
+	// Emit hears the pieces of an answer as they come. It may be nil.
+	Emit func(door.Event)
+	// Report hears what went wrong and stands nowhere else: why a call was lost, or an item that nobody can read. It is
+	// for the people who run the program. The text can hold anything, also a secret, so it reaches neither the model nor
+	// the log. It may be nil, and it may be called from several goroutines.
+	Report func(text string)
+	// Now is time.Now unless a test sets it.
+	Now func() time.Time
+}
+
+// Create says what a new run is. All of it goes into the log.
+type Create struct {
+	// Run is the id that the store was made for.
+	Run   string
+	Model string
+	// Door is the name of the door, such as anthropic_messages.
+	Door string
+	// System are the texts of the caller in their order.
+	System []string
+	// Task is the first message of the person.
+	Task      string
+	Limits    log.Limits
+	Window    int
+	Person    bool
+	Processes bool
+	Policies  []string
+	Parent    *log.Parent
+}
+
+// Run is a run that this process holds. It keeps the entries in memory and never reads the log again. Its methods must
+// not be called from several goroutines at once.
+type Run struct {
+	cfg   Config
+	id    string
+	model string
+	tools map[string]knownTool
+
+	mu      sync.Mutex
+	entries []log.Entry
+	broken  error // the first write that failed, after which nothing more is written
+	items   map[string]bool
+	calls   int // how many model calls have begun
+}
+
+// knownTool keeps the class of a tool as it was when the run began. Everything depends on it, so it cannot change.
+type knownTool struct {
+	tool.Tool
+	effect log.Effect
+}
+
+// toolName is what each provider takes as the name of a tool.
+var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+func newRun(cfg Config, id, model string) (*Run, error) {
+	if cfg.Store == nil || cfg.Keeper == nil || cfg.Door == nil || cfg.MaxTokens < 1 {
+		return nil, errors.New("loop: a run needs a store, a keeper, a door and the most tokens of an answer")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Report == nil {
+		cfg.Report = func(string) {}
+	}
+	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, items: map[string]bool{}}
+	for _, t := range cfg.Tools {
+		name, effect := t.Name(), t.Effect()
+		_, twice := r.tools[name]
+		switch {
+		case !toolName.MatchString(name):
+			return nil, fmt.Errorf("loop: no provider takes %.80q as the name of a tool", name)
+		case twice:
+			return nil, fmt.Errorf("loop: two tools have the name %s", name)
+		case !slices.Contains([]log.Effect{log.EffectRead, log.EffectRepeat, log.EffectOnce}, effect):
+			return nil, fmt.Errorf("loop: tool %s has the unknown effect class %q", name, effect)
+		case !isObject(string(t.Schema())):
+			return nil, fmt.Errorf("loop: the schema of tool %s is no JSON object", name)
+		}
+		r.tools[name] = knownTool{t, effect}
+	}
+	return r, nil
+}
+
+// Start begins a new run. The task waits in the inbox before the log begins, so no crash can leave a run without it.
+func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
+	r, err := newRun(cfg, c.Run, c.Model)
+	if err != nil {
+		return nil, err
+	}
+	start := &log.Start{
+		Run: c.Run, Parent: c.Parent, Program: cfg.Program, Fmt: Fmt, Model: c.Model, Door: c.Door, Window: c.Window,
+		Limits: c.Limits, Person: c.Person, Processes: c.Processes, System2: []string{}, Tools: []log.ToolRef{},
+		Policies: append([]string{}, c.Policies...),
+	}
+	text, err := SystemText(c.Door)
+	if err != nil {
+		return nil, err
+	}
+	if start.System1, err = cfg.Store.PutBlob(ctx, []byte(text)); err != nil {
+		return nil, err
+	}
+	for _, s := range c.System {
+		if !utf8.ValidString(s) {
+			return nil, errors.New("loop: a system text is not UTF-8")
+		}
+		sum, err := cfg.Store.PutBlob(ctx, []byte(s))
+		if err != nil {
+			return nil, err
+		}
+		start.System2 = append(start.System2, sum)
+	}
+	for _, t := range cfg.Tools {
+		definition, err := json.Marshal(door.Tool{Name: t.Name(), Description: t.Description(), Schema: t.Schema()})
+		if err != nil {
+			return nil, err
+		}
+		sum, err := cfg.Store.PutBlob(ctx, definition)
+		if err != nil {
+			return nil, err
+		}
+		start.Tools = append(start.Tools, log.ToolRef{Name: t.Name(), SHA256: sum})
+	}
+	task, err := log.MarshalItem(&log.User{Text: c.Task})
+	if err != nil {
+		return nil, fmt.Errorf("loop: the task: %w", err)
+	}
+	// The task has the ULID of its run. So a second Start of the same run, as after a failure, brings no second task.
+	if err := cfg.Store.PutItem(ctx, log.ItemPrefix+strings.TrimPrefix(c.Run, log.RunPrefix), task); err != nil {
+		return nil, err
+	}
+	first, err := r.append(ctx, start)
+	if err != nil {
+		return nil, err
+	}
+	// The keeper hears of every run. If it does not, an older copy of the log could not be told from the log.
+	if err := cfg.Keeper.Note(ctx, r.id, first.Seq); err != nil {
+		return nil, fmt.Errorf("loop: the keeper: %w", err)
+	}
+	return r, nil
+}
+
+// Entries gives the log so far.
+func (r *Run) Entries() []log.Entry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.entries)
+}
+
+// failure gives the first write that failed, or nil.
+func (r *Run) failure() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.broken
+}
+
+// fail keeps a failure of the store, unless there is an earlier one.
+func (r *Run) fail(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.broken == nil {
+		r.broken = err
+	}
+}
+
+// append writes the next entry. After a failure nobody knows what the log holds, or somebody else holds the run. So the
+// run writes nothing more, whoever asks. A write is not cut short when the context ends: what has happened must be kept.
+func (r *Run) append(ctx context.Context, body log.Body) (log.Entry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.broken != nil {
+		return log.Entry{}, r.broken
+	}
+	e, err := r.cfg.Store.Append(context.WithoutCancel(ctx), uint64(len(r.entries))+1, log.NewEntry(r.cfg.Now(), body))
+	if err != nil {
+		r.broken = fmt.Errorf("loop: writing %s: %w", body.Kind(), err)
+		return log.Entry{}, r.broken
+	}
+	r.entries = append(r.entries, e)
+	switch body := body.(type) {
+	case *log.ModelStart:
+		r.calls++
+	case *log.User:
+		if body.Item != "" {
+			r.items[body.Item] = true
+		}
+	}
+	return e, nil
+}

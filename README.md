@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built. There is no loop yet.** Three parts are here: the log of a run (the Go package `log`), the function that turns a log into the next request (`loop.Messages`), and three ways to a model (the package `door`). The rest of this page says what Sleipnir is going to do.
+**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has no limits yet, and it cannot take up a run after a crash. The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -93,6 +93,22 @@ A cause that this program does not know, or one that contradicts the answer, is 
 An answer may have at most 64 MiB as it comes over the wire. Its texts, calls and thinking must fit into one line of the log, which has at most 16 MiB. The log names the bytes of the wire as a blob.
 
 For tests there are two stand-ins. `door/fake` is a scripted model in Go. `door/standin` is a scripted provider over HTTP that speaks the three doors and refuses what the real ones refuse. In a test build the doors reach only `127.0.0.1` and `::1`, so no test calls a real model.
+
+## A turn
+
+`loop.Start` begins a run. `Run.Turn` asks the model, runs the tools that it names and gives the results back, until an answer names no tool.
+
+A tool says what it does to the world. That decides what happens to a call:
+
+| Class | What it means | Beside others | When its result is lost |
+|---|---|---|---|
+| `read` | It changes nothing | Up to 8 at once | One more try, then `error` |
+| `repeat` | It changes something, and the same call twice does what one call does | Alone | One more try under the same name, then `unknown` |
+| `once` | Everything else | Alone | It is never run again. The outcome is `unknown`, and the model is told so |
+
+Each call has a name of its own, `<run>/<number of its entry>`. A `tool_start` stands in the log before a tool runs. Before a `repeat` or a `once` call, a keeper outside the log is told its number too. If it cannot be told, the tool does not run.
+
+A message for a run waits in its inbox as `{"kind":"user","body":{"text":"hello"}}`. The loop takes it before the next question to the model, never between a question and its answer.
 
 ## What you need
 
