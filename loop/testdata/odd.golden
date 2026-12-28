@@ -8,6 +8,9 @@
 {"type":"text","text":"(a message without words)"}
 {"role":"assistant"}
 {"type":"text","text":"Half"}
+{"role":"user"}
+{"type":"text","text":"Your last answer did not come to its end. Go on from where it stopped, unless the next message says something else."}
+{"role":"assistant"}
 {"type":"thinking","opaque":"c2lnbmVk"}
 {"type":"text","text":"\n\n"}
 {"type":"thinking","opaque":"c2lnbmVk"}

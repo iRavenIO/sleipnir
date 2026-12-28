@@ -28,6 +28,8 @@ const (
 	withheld = "withheld by a guard"
 	// blank stands for a message of the person that holds only white space, which a provider may refuse.
 	blank = "(a message without words)"
+	// cutOff stands behind an answer that was cut off and made no call. Without it the model would have nothing to answer.
+	cutOff = "Your last answer did not come to its end. Go on from where it stopped, unless the next message says something else."
 	// olderCopy stands where a person has accepted an older copy of the run.
 	olderCopy = "This run goes on from an older copy. After it, at least one step was made that may have changed something, and it is not shown here. Check before you repeat a step."
 )
@@ -281,6 +283,9 @@ func (b *builder) answer(seq uint64, a *log.Assistant) error {
 		default:
 			return fmt.Errorf("block %d has the unknown type %q", i, bl.Type)
 		}
+	}
+	if wasCut(a.Stop) && len(b.calls) == 0 {
+		b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: cutOff})
 	}
 	return nil
 }

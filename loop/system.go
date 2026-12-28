@@ -3,7 +3,8 @@ package loop
 import "fmt"
 
 // Fmt is the number of the request form that this program builds. Any change of what Messages gives for an old log,
-// also of a fixed text in it, needs a new number.
+// also of a fixed text in it, needs a new number. That holds from the first release on: before it there is no log that
+// anybody has to read, and the number stays 1.
 const Fmt = 1
 
 const systemText = `You work in turns. In each turn you may call tools, and their results come back to you. When you call no tool, your turn is over and the person reads your answer.

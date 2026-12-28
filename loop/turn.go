@@ -32,77 +32,130 @@ const (
 // maxSideBySide is how many calls of the class read run at once.
 const maxSideBySide = 8
 
-// ErrIdle says that the run has nothing to do: no message has come since its last answer or its end.
-var ErrIdle = errors.New("loop: no message waits")
-
-// Turn asks the model and runs its calls until an answer has none to run, and gives the cause for which that answer
-// ended. Only log.StopDone means that the model has finished. Calls that a crash left open come first. Messages that wait
-// are taken before each question, never between a question and its answer. When the context ends, every call that is
-// open is closed first.
-func (r *Run) Turn(ctx context.Context) (log.Stop, error) {
+// Go goes on with the run until it ends, and gives that end. Each end has one of the causes named above. A message that
+// waits is taken before the next question to the model, never between a question and its answer. When a run has ended, a
+// message that waits opens it again; without one, Go gives the old end once more.
+//
+// When the context ends, every open call is closed, the run does not end, and Resume takes it up again. It also goes on
+// after an error of the store, if there is one.
+func (r *Run) Go(ctx context.Context) (*log.End, error) {
 	for {
 		awake, cancel := context.WithCancelCause(ctx)
 		r.watch(awake, cancel)
-		stop, err := r.turn(awake)
-		var slept *sleptError
-		frozen := errors.As(context.Cause(awake), &slept)
+		err := r.steps(awake)
+		cause := context.Cause(awake)
 		cancel(nil)
-		if err == nil || !frozen || errors.Is(err, ErrIdle) || ctx.Err() != nil || r.failure() != nil {
-			return stop, err
+		if err == nil {
+			return r.Ended(), nil
 		}
-		if r.Ended() != nil {
-			continue // nothing was in flight, and the end must stay the last entry until a message opens the run
+		if r.failure() != nil {
+			return nil, err
 		}
-		// Whoever was on the other side of a call has given up long ago. The calls are closed, and the run goes on.
-		if _, err := r.append(ctx, &log.Resume{Program: r.cfg.Program, Open: open(r.entries), Slept: slept.seconds}); err != nil {
-			return "", err
+		var must *endError
+		// If the run is at its end anyway, it ends, also when the caller stops it in the same moment.
+		if ctx.Err() != nil && !errors.As(err, &must) {
+			return nil, r.leave(ctx, err)
+		}
+		switch {
+		case errors.As(err, &must), errors.As(cause, &must):
+			if err := r.end(ctx, must.cause, textEnded); err != nil {
+				return nil, err
+			}
+			if ctx.Err() != nil {
+				return r.Ended(), nil // no time to look for another message
+			}
+		case errors.Is(cause, errSignal): // whatever was in flight is closed, and the signal is taken next
+		case errors.Is(err, errSlept), errors.Is(cause, errSlept):
+			// Whoever was on the other side of a call has given up long ago. The calls are closed, and the run goes on. In
+			// a run that has ended nothing was in flight, and its end stays the last entry until a message opens it.
+			if err := r.noteSleep(ctx); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, err
 		}
 	}
 }
 
-func (r *Run) turn(ctx context.Context) (log.Stop, error) {
+// leave closes what is open when the caller has ended the context. The run itself does not end.
+func (r *Run) leave(ctx context.Context, err error) error {
+	if err := r.closeCalls(ctx, lastAnswer(r.entries), textStopped); err != nil {
+		return err
+	}
+	// The next holder cannot know of a sleep that is not in the log, and would take it for running time.
+	if err := r.noteSleep(ctx); err != nil {
+		return err
+	}
+	if !errors.Is(err, ctx.Err()) {
+		return fmt.Errorf("loop: %w: %w", ctx.Err(), err)
+	}
+	return err
+}
+
+// steps goes on until the run has ended, and then gives nil. With an endError it has to be ended.
+func (r *Run) steps(ctx context.Context) error {
 	for {
 		if last := lastAnswer(r.entries); last.open > 0 {
-			if stop := last.body.Stop; stop != log.StopTools {
-				return stop, r.skipAll(ctx, last)
+			waits, err := r.signalWaits(ctx)
+			switch {
+			case err != nil:
+				return err
+			case last.body.Stop != log.StopTools:
+				err = r.skipAll(ctx, last)
+			case waits:
+				err = r.closeCalls(ctx, last, textStopped)
+			default:
+				err = r.runCalls(ctx, last)
 			}
-			if err := r.runCalls(ctx, last); err != nil {
-				return "", err
+			if err != nil {
+				return err
 			}
 		}
 		if err := r.takeItems(ctx); err != nil {
-			return "", err
+			return err
 		}
-		if r.idle() {
-			return "", ErrIdle
+		if r.Ended() != nil {
+			return nil
 		}
-		stop, err := r.ask(ctx)
-		if err != nil {
-			return "", err
+		if err := r.next(); err != nil {
+			return err
 		}
-		if last := lastAnswer(r.entries); stop != log.StopTools {
-			return stop, r.skipAll(ctx, last)
+		if err := r.ask(ctx); err != nil {
+			return err
 		}
 	}
 }
 
-// idle says whether nothing has come since the last answer or the end that the model has not seen.
-func (r *Run) idle() bool {
+// next says whether the model is to be asked. If not, it says why the run ends.
+func (r *Run) next() error {
 	for _, e := range slices.Backward(r.entries) {
 		switch body := e.Body.(type) {
 		case *log.User:
-			return false
+			return r.mayAsk()
+		case *log.Signal:
+			return &endError{CausePerson}
 		case *log.Assistant:
-			return body.Stop != log.StopTools
-		case *log.End:
-			return true
+			switch {
+			case body.Stop == log.StopDone:
+				return &endError{CauseDone}
+			case body.Stop == log.StopRefused:
+				return &endError{CauseModelRefused}
+			case body.Stop == log.StopWindow:
+				return &endError{CauseContextFull}
+			case wasCut(body.Stop) && cuts(r.entries) > maxCut:
+				return &endError{CauseCutOff}
+			}
+			return r.mayAsk()
 		}
 	}
-	return true
+	return errors.New("loop: the run has no message")
 }
 
-// takeItems writes the messages that wait into the log. An item goes away only when its entry is kept. One that is in
-// the log already was taken before a crash. One that nobody can read stays where it is and stops nothing.
+// takeItems writes the messages and signals that wait into the log. An item goes away only when its entry is kept. One
+// that is in the log already was taken before a crash. One that nobody can read stays where it is and stops nothing.
+//
+// A signal ends the step in flight. After a stop the run ends, and only a message that comes later opens it again. After
+// an interrupt the run goes on at once if a message has come with it, and ends if not.
 func (r *Run) takeItems(ctx context.Context) error {
 	if r.refused() && !r.person {
 		return nil // nobody is there who could accept the older copy
@@ -111,8 +164,11 @@ func (r *Run) takeItems(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("loop: the inbox: %w", err)
 	}
+	if err := r.obeyStop(ctx); err != nil { // one that was taken before a crash
+		return err
+	}
 	for _, it := range items {
-		if !r.items[it.ID] {
+		if !r.taken(it.ID) {
 			body, err := log.ParseItem(it)
 			if err != nil {
 				if !r.unreadable[it.ID] {
@@ -121,58 +177,82 @@ func (r *Run) takeItems(ctx context.Context) error {
 				}
 				continue
 			}
-			user, ok := body.(*log.User)
-			if !ok {
-				continue // answers and signals have their own readers
+			switch body.(type) {
+			case *log.User:
+				err = r.accept(ctx)
+			case *log.Signal:
+				if r.Ended() != nil {
+					body = nil // there is nothing to stop
+				}
+			default:
+				continue // an answer has its own reader
 			}
-			if err := r.accept(ctx); err != nil {
-				return err
+			if err == nil && body != nil {
+				_, err = r.append(ctx, body)
 			}
-			if _, err := r.append(ctx, user); err != nil {
+			if err != nil {
 				return err
 			}
 		}
 		if err := r.cfg.Store.DoneItem(ctx, it.ID); err != nil {
 			return fmt.Errorf("loop: the inbox: %w", err)
 		}
+		if err := r.obeyStop(ctx); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// ask sends the next request and keeps the answer. It gives the cause for which the answer ended.
-func (r *Run) ask(ctx context.Context) (log.Stop, error) {
+// obeyStop ends the run if the newest thing that a person sent is a stop.
+func (r *Run) obeyStop(ctx context.Context) error {
+	for _, e := range slices.Backward(r.entries) {
+		switch body := e.Body.(type) {
+		case *log.End, *log.User:
+			return nil
+		case *log.Signal:
+			if body.Signal == log.SignalStop {
+				return r.end(ctx, CausePerson, textEnded)
+			}
+		}
+	}
+	return nil
+}
+
+// ask sends the next request and keeps the answer.
+func (r *Run) ask(ctx context.Context) error {
 	if lastForm(r.entries) != Fmt {
 		if _, err := r.append(ctx, &log.Retry{Reason: "this program builds the requests in another form", Fmt: Fmt}); err != nil {
-			return "", err
+			return err
 		}
 	}
 	req, err := Messages(ctx, r.entries, r.cfg.Store)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return err
 	}
 	if _, err := r.append(ctx, &log.ModelStart{Call: r.calls + 1}); err != nil {
-		return "", err
+		return err
 	}
 	a, err := r.cfg.Door.Call(ctx, req, door.Options{Model: r.model, MaxTokens: r.cfg.MaxTokens}, r.cfg.Emit)
 	if err != nil {
-		return "", err
+		return err
 	}
 	raw, err := r.cfg.Store.PutBlob(context.WithoutCancel(ctx), a.Raw)
 	if err != nil {
-		return "", fmt.Errorf("loop: the bytes of the answer: %w", err)
+		return fmt.Errorf("loop: the bytes of the answer: %w", err)
 	}
 	body := &log.Assistant{Raw: raw, Blocks: a.Blocks, Stop: a.Stop, Usage: a.Usage, CallID: a.CallID, ServedModel: a.ServedModel}
 	_, err = r.append(ctx, body)
-	return a.Stop, err
+	return err
 }
 
 // skipAll closes the open calls of an answer that did not end with log.StopTools. None of them has started.
 func (r *Run) skipAll(ctx context.Context, a lastCalls) error {
 	text := textNotRun
-	if a.body.Stop == log.StopLength || a.body.Stop == log.StopInvalid {
+	if wasCut(a.body.Stop) {
 		text = textCutOff
 	}
 	return r.closeCalls(ctx, a, text)
@@ -236,6 +316,9 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 				<-slots
 			}
 			continue
+		}
+		if err := r.mayCall(); err != nil {
+			return err
 		}
 		sum := sha256.Sum256([]byte(b.Args))
 		start, err := r.append(ctx, &log.ToolStart{For: ref, Tool: b.Tool, Call: b.Call, Effect: t.effect, ArgsSHA256: hex.EncodeToString(sum[:])})

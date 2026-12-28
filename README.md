@@ -96,7 +96,7 @@ For tests there are two stand-ins. `door/fake` is a scripted model in Go. `door/
 
 ## A turn
 
-`loop.Start` begins a run. `Run.Turn` asks the model, runs the tools that it names and gives the results back, until an answer names no tool.
+`loop.Start` begins a run. `Run.Go` asks the model, runs the tools that it names and gives the results back, until the run ends.
 
 A tool says what it does to the world. That decides what happens to a call:
 
@@ -110,9 +110,38 @@ Each call has a name of its own, `<run>/<number of its entry>`. A `tool_start` s
 
 A message for a run waits in its inbox as `{"kind":"user","body":{"text":"hello"}}`. The loop takes it before the next question to the model, never between a question and its answer.
 
+## The end of a run
+
+A run always ends, and its last entry says why. When it ends, every call of the last answer is closed first.
+
+| Result | Cause | When |
+|---|---|---|
+| `completed` | `done` | The model has finished |
+| `stopped` | `turns` | 50 answers since the last message |
+| `stopped` | `minutes` | 30 minutes of running time. The time after an end, the wait for a person, a crash and a sleep do not count |
+| `stopped` | `model_calls` | 300 calls of the model in the whole run. A call that was lost counts |
+| `stopped` | `loop` | The same tool was called five times in a row with the same arguments |
+| `stopped` | `ceiling` | A spending limit was reached |
+| `stopped` | `person`, `place` | A person, or the place where the run lives, stopped it |
+| `failed` | `cut_off` | An answer was cut off, and so were the three that should have gone on from it |
+| `failed` | `model_refused`, `model_unavailable` | The model refused to answer, or could not be reached |
+| `failed` | `context_full` | The run no longer fits into the model's window |
+| `failed` | `resume_loop`, `older_copy` | See "After a crash" |
+| `failed` | `policy`, `guard` | The policy or a guard forbids what the run needs |
+
+`ceiling`, `place`, `model_unavailable`, `policy` and `guard` have their names, but nothing gives them yet.
+
+`Create.Limits` can lower the limits and never raise them. They are checked between two steps, and the time and the signals of a person also every ten seconds while a tool or the model works.
+
+A message opens an ended run again. It brings new turns, but no new time and no new model calls.
+
+If an answer was cut off, none of its calls runs, because their arguments may be cut too.
+
+A person stops a run with `{"kind":"signal","body":{"signal":"stop"}}` in its inbox. `interrupt` does the same, but the run goes on at once if a message comes with it. `Run.Look` makes the run look into the inbox right now.
+
 ## After a crash
 
-`loop.Resume` takes a run up from its log. It writes a `resume` entry that names what was open, and `Run.Turn` goes on from there:
+`loop.Resume` takes a run up from its log. It writes a `resume` entry that names what was open, and `Run.Go` goes on from there:
 
 | What the log holds | What happens |
 |---|---|

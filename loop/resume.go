@@ -34,8 +34,8 @@ type ResumeOptions struct {
 	RestoredBefore time.Time
 }
 
-// Resume takes a run up from its log. Turn then goes on where the run stopped. It is also the way to a run that has
-// ended or waits for a message.
+// Resume takes a run up from its log. Go then goes on where the run stopped. It is also the way to a run that has
+// ended, which a message opens again.
 //
 // A log that turns out to be an older copy of itself is not gone on with. Its calls are closed, none runs, and the run
 // ends with CauseOlderCopy until a person sends a message.
@@ -55,7 +55,7 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: it does not begin with start", ErrLog)
 	}
-	r.id, r.model, r.person = start.Run, start.Model, start.Person
+	r.id, r.model, r.person, r.limits = start.Run, start.Model, start.Person, start.Limits
 	for _, e := range entries {
 		r.remember(e)
 	}
@@ -70,7 +70,7 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	if state := isOlder(entries, kept, known, opt.RestoredBefore); state != notOlder {
 		return r, r.refuse(ctx, kept, state == refusalBegun)
 	}
-	if r.Ended() != nil || (r.idle() && len(open(entries)) == 0 && r.taken()) {
+	if r.Ended() != nil {
 		return r, nil
 	}
 
@@ -81,16 +81,6 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 		return r, r.end(ctx, CauseResumeLoop, textGivenUp)
 	}
 	return r, nil
-}
-
-// taken says whether the run has got as far as a message.
-func (r *Run) taken() bool {
-	for _, e := range r.entries {
-		if _, ok := e.Body.(*log.User); ok {
-			return true
-		}
-	}
-	return false
 }
 
 // resumes counts how often the run was taken up since anything came of it. A model call that began does not count as
@@ -125,39 +115,52 @@ func lastForm(entries []log.Entry) int {
 	return form
 }
 
-// open gives the entries that nothing has closed: a call of the model, calls of tools, questions. A question is also
-// closed when its call is.
-func open(entries []log.Entry) []uint64 {
-	model := uint64(0)
-	calls, asks := map[uint64]log.CallRef{}, map[string]log.CallRef{}
-	for _, e := range entries {
-		switch body := e.Body.(type) {
-		case *log.ModelStart:
-			model = e.Seq
-		case *log.Assistant, *log.End:
-			model = 0
-		case *log.ToolStart:
-			calls[e.Seq] = body.For
-		case *log.ToolEnd:
-			ref := calls[body.Start]
-			if body.For != nil {
-				ref = *body.For
-			}
-			delete(calls, body.Start)
-			maps.DeleteFunc(asks, func(_ string, of log.CallRef) bool { return of == ref })
-		case *log.Ask:
-			asks[body.Ask] = body.For
-		case *log.Answer:
-			delete(asks, body.Ask)
+// openEntries follows a log and knows what nothing has closed yet.
+type openEntries struct {
+	model uint64
+	calls map[uint64]log.CallRef
+	asks  map[string]log.CallRef
+}
+
+func (o *openEntries) see(e log.Entry) {
+	if o.calls == nil {
+		o.calls, o.asks = map[uint64]log.CallRef{}, map[string]log.CallRef{}
+	}
+	switch body := e.Body.(type) {
+	case *log.ModelStart:
+		o.model = e.Seq
+	case *log.Assistant, *log.End:
+		o.model = 0
+	case *log.ToolStart:
+		o.calls[e.Seq] = body.For
+	case *log.ToolEnd:
+		ref := o.calls[body.Start]
+		if body.For != nil {
+			ref = *body.For
 		}
+		delete(o.calls, body.Start)
+		// A question is also closed when its call is.
+		maps.DeleteFunc(o.asks, func(_ string, of log.CallRef) bool { return of == ref })
+	case *log.Ask:
+		o.asks[body.Ask] = body.For
+	case *log.Answer:
+		delete(o.asks, body.Ask)
+	}
+}
+
+// open gives the entries that nothing has closed: a call of the model, calls of tools, questions.
+func open(entries []log.Entry) []uint64 {
+	var o openEntries
+	for _, e := range entries {
+		o.see(e)
 	}
 	out := []uint64{}
 	for _, e := range entries {
-		_, waits := calls[e.Seq]
+		_, waits := o.calls[e.Seq]
 		if ask, ok := e.Body.(*log.Ask); ok {
-			_, waits = asks[ask.Ask]
+			_, waits = o.asks[ask.Ask]
 		}
-		if waits || e.Seq == model {
+		if waits || e.Seq == o.model {
 			out = append(out, e.Seq)
 		}
 	}
