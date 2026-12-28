@@ -58,6 +58,8 @@ func allKinds() []Body {
 		&Withhold{Entries: []uint64{2, 9}},
 		&Compact{From: 2, To: 9, Summary: "s"},
 		&Resume{Program: "0.0.1", Open: []uint64{3}},
+		&Resume{Program: "0.0.1", Open: []uint64{}, OlderCopy: &OlderCopy{Log: 9, Keeper: 1 << 60, Accepted: true}},
+		&Resume{Program: "0.0.1", Open: []uint64{}, Slept: 61},
 		&Signal{Item: testItem, Signal: SignalStop, Who: "p"},
 		&End{Result: ResultStopped, Cause: "person", Sentence: "A person stopped the run."},
 	}

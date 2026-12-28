@@ -16,6 +16,7 @@ import (
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/door/fake"
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/loop/crashtest"
 	"github.com/iRavenIO/sleipnir/tool"
 	"github.com/iRavenIO/sleipnir/tool/testtools"
 )
@@ -525,8 +526,20 @@ func TestAnItemThatNobodyCanRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.turn(t, log.StopDone)
+	if err := f.takeItems(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if items, _ := f.store.Items(t.Context()); len(items) != 1 || len(reports) != 1 {
 		t.Errorf("%d items wait, %d reports", len(items), len(reports))
+	}
+}
+
+func TestStartNeedsUTF8(t *testing.T) {
+	store := (&crashtest.Disk{}).Open(0, false)
+	_, err := Start(t.Context(), Config{Store: store, Keeper: &log.MemoryKeeper{}, Door: fake.New(), MaxTokens: 1, Program: "0"},
+		Create{Model: "small", Door: "openai_chat", System: []string{"\xff"}, Task: "Go.", Limits: log.Limits{Turns: 1, Minutes: 1, ModelCalls: 1}})
+	if err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Errorf("got %v", err)
 	}
 }
 

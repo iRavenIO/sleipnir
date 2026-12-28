@@ -543,6 +543,18 @@ func (b *Compact) check(seq uint64) error {
 type Resume struct {
 	Program string   `json:"program"`
 	Open    []uint64 `json:"open"`
+	// OlderCopy says that this log is an older copy of itself.
+	OlderCopy *OlderCopy `json:"older_copy,omitzero"`
+	// Slept says that the process stood still for so many seconds and then went on. Nobody took the run up.
+	Slept int64 `json:"slept,omitzero"`
+}
+
+// OlderCopy is what was known when a log turned out to be older than its run. Log is the last number of the log, Keeper
+// the number that stood outside it, 0 when nobody there knew the run. Accepted says that a person goes on with the copy.
+type OlderCopy struct {
+	Log      uint64 `json:"log"`
+	Keeper   uint64 `json:"keeper"`
+	Accepted bool   `json:"accepted"`
 }
 
 func (*Resume) Kind() Kind { return KindResume }
@@ -552,6 +564,17 @@ func (b *Resume) check(seq uint64) error {
 		if err := earlier("open", e, seq); err != nil {
 			return err
 		}
+	}
+	if c := b.OlderCopy; c != nil {
+		if b.Slept != 0 {
+			return errors.New("a process that slept has no older copy")
+		}
+		if err := earlier("older_copy.log", c.Log, seq); err != nil {
+			return err
+		}
+	}
+	if b.Slept < 0 {
+		return errors.New("slept is under 0")
 	}
 	return need("program", b.Program)
 }

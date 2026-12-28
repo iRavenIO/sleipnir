@@ -34,7 +34,7 @@ type Config struct {
 	// for the people who run the program. The text can hold anything, also a secret, so it reaches neither the model nor
 	// the log. It may be nil, and it may be called from several goroutines.
 	Report func(text string)
-	// Now is time.Now unless a test sets it.
+	// Now is time.Now unless a test sets it. It is called from several goroutines.
 	Now func() time.Time
 }
 
@@ -60,10 +60,13 @@ type Create struct {
 // Run is a run that this process holds. It keeps the entries in memory and never reads the log again. Its methods must
 // not be called from several goroutines at once.
 type Run struct {
-	cfg   Config
-	id    string
-	model string
-	tools map[string]knownTool
+	cfg    Config
+	id     string
+	model  string
+	person bool
+	// unreadable are the items of the inbox that were reported.
+	unreadable map[string]bool
+	tools      map[string]knownTool
 
 	mu      sync.Mutex
 	entries []log.Entry
@@ -91,7 +94,7 @@ func newRun(cfg Config, id, model string) (*Run, error) {
 	if cfg.Report == nil {
 		cfg.Report = func(string) {}
 	}
-	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, items: map[string]bool{}}
+	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, unreadable: map[string]bool{}, items: map[string]bool{}}
 	for _, t := range cfg.Tools {
 		name, effect := t.Name(), t.Effect()
 		_, twice := r.tools[name]
@@ -115,6 +118,18 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	r, err := newRun(cfg, c.Run, c.Model)
 	if err != nil {
 		return nil, err
+	}
+	switch entries, err := cfg.Store.Read(ctx, 1); {
+	case err != nil:
+		return nil, err
+	case len(entries) > 0:
+		return nil, fmt.Errorf("loop: the run has begun already: %w", log.ErrConflict)
+	}
+	// A crash right before the first entry leaves the number 1. A higher one says that calls were made.
+	if kept, _, err := cfg.Keeper.Last(ctx, r.id); err != nil {
+		return nil, fmt.Errorf("loop: the keeper: %w", err)
+	} else if kept > 1 {
+		return nil, ErrLogLost
 	}
 	start := &log.Start{
 		Run: c.Run, Parent: c.Parent, Program: cfg.Program, Fmt: Fmt, Model: c.Model, Door: c.Door, Window: c.Window,
@@ -157,14 +172,15 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	if err := cfg.Store.PutItem(ctx, log.ItemPrefix+strings.TrimPrefix(c.Run, log.RunPrefix), task); err != nil {
 		return nil, err
 	}
-	first, err := r.append(ctx, start)
-	if err != nil {
-		return nil, err
-	}
-	// The keeper hears of every run. If it does not, an older copy of the log could not be told from the log.
-	if err := cfg.Keeper.Note(ctx, r.id, first.Seq); err != nil {
+	// The keeper hears of every run, and before the log begins. After it, a crash in between would leave a run that the
+	// keeper does not know, and that is how an older copy looks.
+	if err := cfg.Keeper.Note(ctx, r.id, 1); err != nil {
 		return nil, fmt.Errorf("loop: the keeper: %w", err)
 	}
+	if _, err := r.append(ctx, start); err != nil {
+		return nil, err
+	}
+	r.person = c.Person
 	return r, nil
 }
 
@@ -204,14 +220,21 @@ func (r *Run) append(ctx context.Context, body log.Body) (log.Entry, error) {
 		r.broken = fmt.Errorf("loop: writing %s: %w", body.Kind(), err)
 		return log.Entry{}, r.broken
 	}
+	r.remember(e)
+	return e, nil
+}
+
+// remember takes an entry that stands in the log.
+func (r *Run) remember(e log.Entry) {
 	r.entries = append(r.entries, e)
-	switch body := body.(type) {
+	switch body := e.Body.(type) {
 	case *log.ModelStart:
 		r.calls++
 	case *log.User:
-		if body.Item != "" {
-			r.items[body.Item] = true
-		}
+		r.items[body.Item] = true
+	case *log.Answer:
+		r.items[body.Item] = true
+	case *log.Signal:
+		r.items[body.Item] = true
 	}
-	return e, nil
 }

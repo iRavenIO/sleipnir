@@ -43,8 +43,9 @@ type Failed struct{ Text string }
 
 func (e *Failed) Error() string { return e.Text }
 
-// Unknown says that nobody knows whether a call took effect. It wins over a Failed inside it. A tool that reaches something outside the process gives it
-// for every failure after the first byte of its request was sent, also for a cut line and for a time that ran out.
+// Unknown says that nobody knows whether a call took effect. It wins over a Failed inside it. A tool that reaches
+// something outside the process gives it for every failure after the first byte of its request was sent, also for a cut
+// line and for a time that ran out.
 type Unknown struct{ Err error }
 
 func (e *Unknown) Error() string { return fmt.Sprintf("the outcome is not known: %v", e.Err) }

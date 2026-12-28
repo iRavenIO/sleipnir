@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -18,6 +19,7 @@ import (
 // Fixed texts for the model about calls that did not come to a result.
 const (
 	textUnknown  = "This call was started, and its result did not arrive. It may or may not have taken effect. Check before you do it again."
+	textCrashed  = "This call was started, and the program stopped before its result was kept. It may or may not have taken effect. Check before you do it again."
 	textNoNote   = "This call was not run, because the program could not keep a note that it starts. Try it again later."
 	textLostRead = "This call was tried twice, and its result did not arrive."
 	textCutOff   = "The answer was cut off, so this call may be incomplete. It was not run. Send it again."
@@ -30,34 +32,81 @@ const (
 // maxSideBySide is how many calls of the class read run at once.
 const maxSideBySide = 8
 
+// ErrIdle says that the run has nothing to do: no message has come since its last answer or its end.
+var ErrIdle = errors.New("loop: no message waits")
+
 // Turn asks the model and runs its calls until an answer has none to run, and gives the cause for which that answer
-// ended. Only log.StopDone means that the model has finished. Messages that wait are taken before each question, never
-// between a question and its answer. When the context ends, every call that is open is closed first.
+// ended. Only log.StopDone means that the model has finished. Calls that a crash left open come first. Messages that wait
+// are taken before each question, never between a question and its answer. When the context ends, every call that is
+// open is closed first.
 func (r *Run) Turn(ctx context.Context) (log.Stop, error) {
 	for {
-		if err := r.takeItems(ctx); err != nil {
-			return "", err
+		awake, cancel := context.WithCancelCause(ctx)
+		r.watch(awake, cancel)
+		stop, err := r.turn(awake)
+		var slept *sleptError
+		frozen := errors.As(context.Cause(awake), &slept)
+		cancel(nil)
+		if err == nil || !frozen || errors.Is(err, ErrIdle) || ctx.Err() != nil || r.failure() != nil {
+			return stop, err
 		}
-		answer, seq, err := r.ask(ctx)
-		if err != nil {
-			return "", err
+		if r.Ended() != nil {
+			continue // nothing was in flight, and the end must stay the last entry until a message opens the run
 		}
-		if answer.Stop != log.StopTools {
-			text := textNotRun
-			if answer.Stop == log.StopLength || answer.Stop == log.StopInvalid {
-				text = textCutOff
-			}
-			return answer.Stop, r.skipAll(ctx, answer, seq, text)
-		}
-		if err := r.runCalls(ctx, answer, seq); err != nil {
+		// Whoever was on the other side of a call has given up long ago. The calls are closed, and the run goes on.
+		if _, err := r.append(ctx, &log.Resume{Program: r.cfg.Program, Open: open(r.entries), Slept: slept.seconds}); err != nil {
 			return "", err
 		}
 	}
 }
 
+func (r *Run) turn(ctx context.Context) (log.Stop, error) {
+	for {
+		if last := lastAnswer(r.entries); last.open > 0 {
+			if stop := last.body.Stop; stop != log.StopTools {
+				return stop, r.skipAll(ctx, last)
+			}
+			if err := r.runCalls(ctx, last); err != nil {
+				return "", err
+			}
+		}
+		if err := r.takeItems(ctx); err != nil {
+			return "", err
+		}
+		if r.idle() {
+			return "", ErrIdle
+		}
+		stop, err := r.ask(ctx)
+		if err != nil {
+			return "", err
+		}
+		if last := lastAnswer(r.entries); stop != log.StopTools {
+			return stop, r.skipAll(ctx, last)
+		}
+	}
+}
+
+// idle says whether nothing has come since the last answer or the end that the model has not seen.
+func (r *Run) idle() bool {
+	for _, e := range slices.Backward(r.entries) {
+		switch body := e.Body.(type) {
+		case *log.User:
+			return false
+		case *log.Assistant:
+			return body.Stop != log.StopTools
+		case *log.End:
+			return true
+		}
+	}
+	return true
+}
+
 // takeItems writes the messages that wait into the log. An item goes away only when its entry is kept. One that is in
 // the log already was taken before a crash. One that nobody can read stays where it is and stops nothing.
 func (r *Run) takeItems(ctx context.Context) error {
+	if r.refused() && !r.person {
+		return nil // nobody is there who could accept the older copy
+	}
 	items, err := r.cfg.Store.Items(ctx)
 	if err != nil {
 		return fmt.Errorf("loop: the inbox: %w", err)
@@ -66,12 +115,18 @@ func (r *Run) takeItems(ctx context.Context) error {
 		if !r.items[it.ID] {
 			body, err := log.ParseItem(it)
 			if err != nil {
-				r.cfg.Report("an item of the inbox cannot be read: " + err.Error())
+				if !r.unreadable[it.ID] {
+					r.unreadable[it.ID] = true
+					r.cfg.Report("an item of the inbox cannot be read: " + err.Error())
+				}
 				continue
 			}
 			user, ok := body.(*log.User)
 			if !ok {
 				continue // answers and signals have their own readers
+			}
+			if err := r.accept(ctx); err != nil {
+				return err
 			}
 			if _, err := r.append(ctx, user); err != nil {
 				return err
@@ -84,41 +139,43 @@ func (r *Run) takeItems(ctx context.Context) error {
 	return nil
 }
 
-// ask sends the next request and keeps the answer.
-func (r *Run) ask(ctx context.Context) (*log.Assistant, uint64, error) {
+// ask sends the next request and keeps the answer. It gives the cause for which the answer ended.
+func (r *Run) ask(ctx context.Context) (log.Stop, error) {
+	if lastForm(r.entries) != Fmt {
+		if _, err := r.append(ctx, &log.Retry{Reason: "this program builds the requests in another form", Fmt: Fmt}); err != nil {
+			return "", err
+		}
+	}
 	req, err := Messages(ctx, r.entries, r.cfg.Store)
 	if err != nil {
-		return nil, 0, err
+		return "", err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, 0, err
+		return "", err
 	}
 	if _, err := r.append(ctx, &log.ModelStart{Call: r.calls + 1}); err != nil {
-		return nil, 0, err
+		return "", err
 	}
 	a, err := r.cfg.Door.Call(ctx, req, door.Options{Model: r.model, MaxTokens: r.cfg.MaxTokens}, r.cfg.Emit)
 	if err != nil {
-		return nil, 0, err
+		return "", err
 	}
 	raw, err := r.cfg.Store.PutBlob(context.WithoutCancel(ctx), a.Raw)
 	if err != nil {
-		return nil, 0, fmt.Errorf("loop: the bytes of the answer: %w", err)
+		return "", fmt.Errorf("loop: the bytes of the answer: %w", err)
 	}
 	body := &log.Assistant{Raw: raw, Blocks: a.Blocks, Stop: a.Stop, Usage: a.Usage, CallID: a.CallID, ServedModel: a.ServedModel}
-	e, err := r.append(ctx, body)
-	return body, e.Seq, err
+	_, err = r.append(ctx, body)
+	return a.Stop, err
 }
 
-// skipAll closes the calls of an answer that must not run.
-func (r *Run) skipAll(ctx context.Context, a *log.Assistant, seq uint64, text string) error {
-	for i, b := range a.Blocks {
-		if b.Type == log.BlockToolCall {
-			if err := r.skip(ctx, log.CallRef{Answer: seq, Block: i}, text); err != nil {
-				return err
-			}
-		}
+// skipAll closes the open calls of an answer that did not end with log.StopTools. None of them has started.
+func (r *Run) skipAll(ctx context.Context, a lastCalls) error {
+	text := textNotRun
+	if a.body.Stop == log.StopLength || a.body.Stop == log.StopInvalid {
+		text = textCutOff
 	}
-	return nil
+	return r.closeCalls(ctx, a, text)
 }
 
 func (r *Run) skip(ctx context.Context, ref log.CallRef, text string) error {
@@ -129,21 +186,37 @@ func (r *Run) skip(ctx context.Context, ref log.CallRef, text string) error {
 // runCalls runs the calls of an answer in their order. Calls of the class read that stand next to each other run side by
 // side. Every other call runs alone: what stands before it is over, and what stands behind it has not begun. So a call
 // sees what the earlier ones did, whatever the machine does.
-func (r *Run) runCalls(ctx context.Context, a *log.Assistant, seq uint64) error {
+//
+// A call that started before a crash runs again under its old name if it changes nothing or guards itself. Any other is
+// unknown: nobody can tell a call that never ended from one whose end was not written.
+func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, maxSideBySide)
-	for i, b := range a.Blocks {
-		if b.Type != log.BlockToolCall {
+	for i, b := range a.body.Blocks {
+		ref := log.CallRef{Answer: a.seq, Block: i}
+		if b.Type != log.BlockToolCall || a.closed[ref] {
 			continue
 		}
-		ref := log.CallRef{Answer: seq, Block: i}
 		t, known := r.tools[b.Tool]
 		read := t.effect == log.EffectRead
 		if read {
 			slots <- struct{}{}
 		} else {
 			wg.Wait()
+		}
+		if start, ok := a.started[ref]; ok {
+			if ctx.Err() != nil || t.effect != start.effect || t.effect == log.EffectOnce {
+				if err := r.lose(ctx, start); err != nil {
+					return err
+				}
+				if read {
+					<-slots
+				}
+				continue
+			}
+			r.launch(ctx, &wg, slots, t, start.seq, b.Args)
+			continue
 		}
 		// Only now, since the person may have stopped the run while this call waited for its turn.
 		var text string
@@ -169,20 +242,25 @@ func (r *Run) runCalls(ctx context.Context, a *log.Assistant, seq uint64) error 
 		if err != nil {
 			return err
 		}
-		if read {
-			wg.Go(func() {
-				defer func() { <-slots }()
-				r.runCall(ctx, t, start.Seq, b.Args)
-			})
-		} else {
-			r.runCall(ctx, t, start.Seq, b.Args)
-		}
+		r.launch(ctx, &wg, slots, t, start.Seq, b.Args)
 	}
 	wg.Wait()
 	if err := r.failure(); err != nil {
 		return err
 	}
 	return ctx.Err()
+}
+
+// launch runs a call of the class read beside the others, on the slot that it holds, and any other call alone.
+func (r *Run) launch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}, t knownTool, start uint64, args string) {
+	if t.effect != log.EffectRead {
+		r.runCall(ctx, t, start, args)
+		return
+	}
+	wg.Go(func() {
+		defer func() { <-slots }()
+		r.runCall(ctx, t, start, args)
+	})
 }
 
 // runCall runs a call whose start stands in the log and writes how it ended. A failure of the store stays with the run.
