@@ -1,21 +1,84 @@
 # Sleipnir
 
-The runtime of Odin: it will run the loop of an agent, on your own device or on a server.
+The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**Coming soon. There is no code here yet.** This page says what Sleipnir is going to do. It can still change while it is designed.
+**It is being built. There is no loop yet.** The log of a run is here: the Go package `log`. The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
 - Run the loop: ask the model, use a tool, read the result, go on.
 - Keep limits on turns, time and money, and stop or steer a run while it works.
-- Go on after a pause or a crash.
+- Go on after a pause or a crash. A tool that is not safe to repeat is never run a second time without the model knowing.
 - Ask a person in the middle of a run, and work with subagents.
 
 Models are called through [Huginn](https://github.com/iRavenIO/huginn).
 
+## The log of a run
+
+The state of a run is one file that only grows. Each line is one entry:
+
+```json
+{"v":1,"seq":2,"prev":"<SHA-256 of the line before>","at":"2026-12-28T10:00:00.000Z","kind":"user","body":{"text":"hello"}}
+```
+
+| Member | What it is |
+|---|---|
+| `v` | The version of this form: 1 |
+| `seq` | The number of the entry. It starts at 1 and has no gaps |
+| `prev` | The SHA-256 of the line before, in hexadecimal and without its newline. It is empty in the first entry |
+| `at` | The time in UTC, with milliseconds |
+| `kind` | One of the kinds below |
+| `body` | What an entry of this kind holds. The members are in [`log/kinds.go`](log/kinds.go) |
+
+| Kind | What it says |
+|---|---|
+| `start` | What the run was started with. It is the first entry and stands nowhere else |
+| `user` | A message of the person |
+| `model_start`, `assistant` | A model call is about to be sent; its whole answer |
+| `tool_start`, `tool_end` | A tool is about to run; how the call ended |
+| `ask`, `answer` | A question to the person; the answer |
+| `signal` | An interrupt or a stop |
+| `mark` | Text from outside has entered the run |
+| `retry`, `withhold`, `compact` | The next requests are built in another way: another form, results left out, a summary in place of old entries |
+| `resume` | The run was taken up again |
+| `end` | How the run ended, and why |
+
+The reader is strict. An unknown member, kind or version, a member that is missing, a gap in `seq` or a wrong `prev` refuses the whole log, and the error names the line. A last line without its newline was never acknowledged: it is cut off when the log is opened. Nothing else is ever removed.
+
+The chain shows a change in the middle of a log. It does not stop somebody who writes the whole file anew.
+
+Only one process may hold a run. An append names the number that it expects to be next. If another process has written that number, the append fails with `ErrConflict`, and the caller must stop.
+
+The file store keeps this in one folder:
+
+| Path | What it is |
+|---|---|
+| `<run>.jsonl` | The log |
+| `<run>.lock` | The lock of an append |
+| `blobs/<sha256>` | Large contents, named by their SHA-256 |
+| `inbox/<run>/<id>.json` | What waits for the holder of the run |
+
+It runs on Linux, macOS and the BSDs, on a file system that honours `flock`.
+
+Until the first release the form can still change.
+
+## What you need
+
+- Go 1.27.
+- `staticcheck`, for `make check`.
+
+## Test
+
+```sh
+make check
+make test
+```
+
+Both need nothing else. A workflow of its own feeds the reader with chance input: `go test -run '^$' -fuzz FuzzReader -fuzztime 60s -fuzzminimizetime 1x ./log`, and the same with `FuzzEntry`.
+
 ## Part of Odin
 
-Odin is a back end for AI agents that you run yourself: sign-in, a gateway to models, traces, and encrypted data for each person. Those parts work today. See [odin.iraven.io](https://odin.iraven.io). The charts are in [`asgard`](https://github.com/iRavenIO/asgard).
+Odin is a back end for AI agents that you run yourself. See [odin.iraven.io](https://odin.iraven.io). The charts are in [`asgard`](https://github.com/iRavenIO/asgard).
 
 The parts of Odin have names from the old stories of the North. Sleipnir is the horse of Odin with eight legs.
 
