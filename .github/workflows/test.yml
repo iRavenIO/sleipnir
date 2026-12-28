@@ -27,9 +27,27 @@ jobs:
           go-version-file: go.mod
       - run: go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
       - run: make check
+      # The object store that Odin runs on, for the tests of log/objstore. The keys open nothing but this container.
+      - name: Start an object store
+        shell: bash
+        run: |
+          docker run -d --name s3 -p 127.0.0.1:9000:9000 -e RUSTFS_ACCESS_KEY=test-key -e RUSTFS_SECRET_KEY=test-secret \
+            rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+          for i in $(seq 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 'aws:amz:us-east-1:s3' --user test-key:test-secret -X PUT http://127.0.0.1:9000/sleipnir-test || true)
+            [ "$code" = 200 ] && exit 0
+            sleep 1
+          done
+          docker logs s3
+          exit 1
       # Each test shows its name, and a test that was skipped has shown nothing.
       - name: make test
         shell: bash
+        env:
+          SLEIPNIR_TEST_S3: http://127.0.0.1:9000
+          SLEIPNIR_TEST_S3_BUCKET: sleipnir-test
+          SLEIPNIR_TEST_S3_KEY: test-key
+          SLEIPNIR_TEST_S3_SECRET: test-secret
         run: |
           make test GOFLAGS=-v 2>&1 | tee ../test.log
           if grep -e '--- SKIP' ../test.log; then exit 1; fi

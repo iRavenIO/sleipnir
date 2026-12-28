@@ -62,6 +62,22 @@ It runs on Linux, macOS and the BSDs, on a file system that honours `flock`.
 
 Until the first release the form can still change.
 
+### In an object store
+
+`log/objstore` keeps a run in an object store, for a service without a disk of its own. Each entry is one object:
+
+| Key | What it is |
+|---|---|
+| `<prefix>runs/<run>/log/<number as 12 digits>` | An entry |
+| `<prefix>runs/<run>/blobs/<sha256>` | A blob |
+| `<prefix>runs/<run>/inbox/<id>` | Something that waits for the run |
+
+An entry is written only if its key is absent. So of several writers of one number one wins, and the others get `ErrConflict`. Some object stores do not know this condition and let everybody win. Call `objstore.Prove` before the first use: it lets 50 writers race for one key.
+
+The caller seals every object with its own functions `Seal` and `Open`. They get the key of the object and must refuse it under another key. The name of a blob is the SHA-256 of its content, so whoever can list the store can check a guess of a content.
+
+`objstore.DeleteRun` removes all objects of a run. End the run first. A bucket that keeps versions keeps the old ones.
+
 ## From the log to a request
 
 `loop.Messages` builds the next request from the log and the blobs that it names, and from nothing else. The order never changes during a run: the tools, Sleipnir's own system text, the texts of the caller, the messages. A provider keeps the start of a request that it has seen before, so a new entry only adds at the end. Three kinds of entries change what stands before: `retry`, `withhold` and `compact`. They also take away the signed thinking that was bound to the old form.

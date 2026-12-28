@@ -86,3 +86,12 @@ func checkDigest(sum string) error {
 	}
 	return fmt.Errorf("%.80q is not a SHA-256 in small hexadecimal letters", sum)
 }
+
+// CheckRunID refuses everything that is not the id of a run. It is for stores, which make paths of ids.
+func CheckRunID(id string) error { return checkID(RunPrefix, id) }
+
+// CheckItemID refuses everything that is not the id of an item of the inbox.
+func CheckItemID(id string) error { return checkID(ItemPrefix, id) }
+
+// CheckDigest refuses everything that is not a SHA-256 in small hexadecimal letters.
+func CheckDigest(sum string) error { return checkDigest(sum) }
