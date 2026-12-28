@@ -110,6 +110,32 @@ Each call has a name of its own, `<run>/<number of its entry>`. A `tool_start` s
 
 A message for a run waits in its inbox as `{"kind":"user","body":{"text":"hello"}}`. The loop takes it before the next question to the model, never between a question and its answer.
 
+## After a crash
+
+`loop.Resume` takes a run up from its log. It writes a `resume` entry that names what was open, and `Run.Turn` goes on from there:
+
+| What the log holds | What happens |
+|---|---|
+| A question to the model without an answer | It is asked again and counted again |
+| A `read` call without an end | It runs again |
+| A `repeat` call without an end | It runs again under the same name, so its guard knows it |
+| A `once` call without an end | It is not run again. Its outcome is `unknown`, and the model is told to check |
+| A call that never began | It runs now |
+
+The program cannot tell a call that never ended from one whose end was not written, and it does not claim to. A run that is taken up three times at the same step ends as `failed` with the cause `resume_loop`.
+
+### A log from a backup
+
+A copy of a log can be whole and still miss its end. A call that the real run made would then look as if it never began. So the keeper is asked for the highest number that it heard of. If the log is behind it, or the keeper does not know the run, nothing is run: the open calls are closed, and the run ends with the cause `older_copy`. A message that a person sends after that is the yes to go on with the copy.
+
+If nothing at all is left of the log, `loop.Start` refuses to begin the run again under its old id.
+
+If the log and the keeper were put back to an older state together, the program cannot see it; whoever restores must say so with `RestoredBefore`. After a person has accepted an older copy with the keeper's number n, a second older copy of the same run is not seen until the run has passed entry n.
+
+### A computer that slept
+
+When the clock jumps by more than a minute, the process stood still. The calls in flight are cancelled, a `resume` entry with `slept` says for how long, and the run goes on.
+
 ## What you need
 
 - Go 1.27.

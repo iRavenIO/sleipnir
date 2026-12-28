@@ -31,11 +31,16 @@ type Call struct {
 type Model struct {
 	mu    sync.Mutex
 	steps []Step
+	next  func(req *door.Request) Step
 	calls []Call
 }
 
 // New gives a model with a script.
 func New(steps ...Step) *Model { return &Model{steps: steps} }
+
+// NewFunc gives a model that finds its answer in the request alone. It answers the same request in the same way, also
+// after a crash.
+func NewFunc(next func(req *door.Request) Step) *Model { return &Model{next: next} }
 
 // Call gives the next step. Like a real door it refuses a request with open calls.
 func (m *Model) Call(ctx context.Context, req *door.Request, opt door.Options, emit func(door.Event)) (*door.Answer, error) {
@@ -47,12 +52,15 @@ func (m *Model) Call(ctx context.Context, req *door.Request, opt door.Options, e
 	}
 	m.mu.Lock()
 	m.calls = append(m.calls, Call{Request: clone(req), Options: opt})
-	if len(m.steps) == 0 {
-		m.mu.Unlock()
-		return nil, ErrEmpty
+	var step Step
+	switch {
+	case m.next != nil:
+		step = m.next(req)
+	case len(m.steps) == 0:
+		step.Err = ErrEmpty
+	default:
+		step, m.steps = m.steps[0], m.steps[1:]
 	}
-	step := m.steps[0]
-	m.steps = m.steps[1:]
 	m.mu.Unlock()
 
 	if step.Err != nil {

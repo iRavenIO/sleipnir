@@ -28,6 +28,8 @@ const (
 	withheld = "withheld by a guard"
 	// blank stands for a message of the person that holds only white space, which a provider may refuse.
 	blank = "(a message without words)"
+	// olderCopy stands where a person has accepted an older copy of the run.
+	olderCopy = "This run goes on from an older copy. After it, at least one step was made that may have changed something, and it is not shown here. Check before you repeat a step."
 )
 
 // Messages builds the next request from the entries of a log, from the first one on, and their blobs. Nothing else goes
@@ -207,6 +209,13 @@ func (b *builder) entry(e log.Entry) error {
 		b.late = b.asked != 0
 		b.waiting = append(b.waiting, text)
 		b.release()
+	case *log.Resume:
+		if c := body.OlderCopy; c != nil && c.Accepted {
+			// It stands in front of the message with which the person accepted the copy, and behind all that was sent.
+			b.late = b.asked != 0
+			b.waiting = append(b.waiting, olderCopy)
+			b.release()
+		}
 	case *log.ModelStart:
 		b.asked, b.late = e.Seq, false
 	case *log.Assistant:
