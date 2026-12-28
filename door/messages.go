@@ -7,12 +7,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/iRavenIO/sleipnir/log"
 )
@@ -23,20 +19,16 @@ import (
 //   - https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
 //   - https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls
 //   - https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
-type Messages struct {
-	url string
-	// sign is a function and no field with the key, so that no print of a Messages shows the key.
-	sign func(http.Header)
-}
+type Messages struct{ caller }
 
 const messagesVersion = "2026-10-21"
 
 // NewMessages gives the door at base, to which it adds /v1/messages.
 func NewMessages(base, key string) *Messages {
-	return &Messages{
-		url:  strings.TrimRight(base, "/") + "/v1/messages",
-		sign: func(h http.Header) { h.Set("x-api-key", key) },
-	}
+	return &Messages{newCaller(base, "/v1/messages", func(h http.Header) {
+		h.Set("x-api-key", key)
+		h.Set("anthropic-version", messagesVersion)
+	})}
 }
 
 // messagesStops maps each stop_reason of the documents.
@@ -51,19 +43,6 @@ var messagesStops = map[string]log.Stop{
 	"refusal":                       log.StopRefused,
 	"schema_enforcement_failed":     log.StopInvalid, // "Discard the response, and don't run its tool calls."
 }
-
-// messagesStop gives the neutral cause. A reason that this program does not know is invalid, so that no call runs on a
-// guess. So is an answer whose calls and reason contradict each other: calls run only when the reason is tool_use.
-func messagesStop(reason string, calls bool) log.Stop {
-	stop, ok := messagesStops[reason]
-	if !ok || (stop == log.StopTools && !calls) || (stop == log.StopDone && calls) {
-		return log.StopInvalid
-	}
-	return stop
-}
-
-// boundSentence is all that tells a request with bound thinking from any other bad request.
-const boundSentence = "The block is bound to a different conversation"
 
 type cacheControl struct {
 	Type string `json:"type"`
@@ -114,13 +93,8 @@ type messagesRequest struct {
 
 // messagesBody writes a request in the form of the door.
 func messagesBody(req *Request, opt Options) ([]byte, error) {
-	switch {
-	case req.Open > 0:
-		return nil, fmt.Errorf("%w: %d tool calls have no result", ErrRequest, req.Open)
-	case len(req.Messages) == 0:
-		return nil, fmt.Errorf("%w: it has no message", ErrRequest)
-	case opt.Model == "" || opt.MaxTokens < 1:
-		return nil, fmt.Errorf("%w: the model or the most tokens are not set", ErrRequest)
+	if err := sendable(req, opt); err != nil {
+		return nil, err
 	}
 	marks := make(map[Mark]bool, len(req.Marks))
 	for _, m := range req.Marks {
@@ -151,7 +125,7 @@ func messagesBody(req *Request, opt Options) ([]byte, error) {
 			case BlockText:
 				msg.Content = append(msg.Content, messagesText{"text", b.Text, mark})
 			case BlockToolCall:
-				msg.Content = append(msg.Content, messagesCall{"tool_use", b.Call, b.Tool, object(b.Args), mark})
+				msg.Content = append(msg.Content, messagesCall{"tool_use", b.Call, b.Tool, jsontext.Value(object(b.Args)), mark})
 			case BlockToolResult:
 				msg.Content = append(msg.Content, messagesResult{"tool_result", b.Call, b.Text, b.IsError, mark})
 			case BlockThinking:
@@ -170,102 +144,13 @@ func messagesBody(req *Request, opt Options) ([]byte, error) {
 	return body, nil
 }
 
-// object gives the arguments of a call as the provider wants them back: always an object. A model can write arguments
-// that are none, for example when its answer was cut off. The log keeps those, and the request says {}.
-func object(args string) jsontext.Value {
-	v := jsontext.Value(args)
-	if v.IsValid() && v.Kind() == '{' {
-		return v
-	}
-	return jsontext.Value("{}")
-}
-
 // Call sends the request as a stream.
 func (d *Messages) Call(ctx context.Context, req *Request, opt Options, emit func(Event)) (*Answer, error) {
 	body, err := messagesBody(req, opt)
 	if err != nil {
 		return nil, err
 	}
-	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, d.url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrRequest, err)
-	}
-	for name, values := range opt.Header {
-		for _, v := range values {
-			hr.Header.Add(name, v)
-		}
-	}
-	hr.Header.Set("content-type", "application/json")
-	hr.Header.Set("accept", "text/event-stream")
-	hr.Header.Set("anthropic-version", messagesVersion)
-	d.sign(hr.Header)
-
-	res, err := client.Do(hr)
-	if err != nil {
-		return nil, fmt.Errorf("door: %w", err)
-	}
-	defer res.Body.Close()
-	callID := shorten(res.Header.Get("odin-call-id"))
-	if res.StatusCode != http.StatusOK {
-		return nil, messagesRefusal(res, callID)
-	}
-	if kind, _, _ := mime.ParseMediaType(res.Header.Get("content-type")); kind != "text/event-stream" {
-		return nil, fmt.Errorf("%w: it is %.64q and no stream", ErrAnswer, kind)
-	}
-
-	a := &messagesAnswer{emit: emit}
-	var raw bytes.Buffer
-	if err := readEvents(res.Body, &raw, a.event); err != nil {
-		var refused *Error
-		if errors.As(err, &refused) {
-			refused.Status, refused.CallID = res.StatusCode, callID
-		}
-		return nil, err
-	}
-	answer, err := a.finish()
-	if err != nil {
-		return nil, err
-	}
-	answer.Raw = raw.Bytes()
-	answer.CallID, answer.ServedModel = callID, shorten(res.Header.Get("odin-served-model"))
-	return answer, nil
-}
-
-type messagesError struct {
-	Type    string         `json:"type"`
-	Code    string         `json:"code"`
-	Message string         `json:"message"`
-	Details jsontext.Value `json:"details"`
-}
-
-func (e messagesError) refusal() *Error {
-	return &Error{Type: shorten(e.Type), Code: shorten(e.Code), Message: shorten(e.Message), Details: e.Details.Clone()}
-}
-
-func messagesRefusal(res *http.Response, callID string) *Error {
-	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10)) // a part of the text is still worth a report
-	var v struct {
-		Error messagesError `json:"error"`
-	}
-	if json.Unmarshal(body, &v) != nil {
-		v.Error = messagesError{Type: "unknown", Message: string(body)}
-	}
-	e := v.Error.refusal()
-	e.Status, e.CallID = res.StatusCode, callID
-	e.RetryAfter = retryAfter(res.Header.Get("retry-after"), time.Now())
-	e.bound = res.StatusCode == http.StatusBadRequest && strings.Contains(v.Error.Message, boundSentence)
-	return e
-}
-
-// retryAfter reads both forms of the header Retry-After: seconds and a date.
-func retryAfter(s string, now time.Time) time.Duration {
-	if n, err := strconv.ParseUint(s, 10, 31); err == nil {
-		return time.Duration(n) * time.Second
-	}
-	if t, err := http.ParseTime(s); err == nil {
-		return max(t.Sub(now), 0)
-	}
-	return 0
+	return d.post(ctx, body, opt, &messagesAnswer{emit: emit})
 }
 
 // messagesAnswer puts an answer together from its events.
@@ -313,19 +198,17 @@ type messagesEvent struct {
 		StopReason  string `json:"stop_reason"`
 	} `json:"delta"`
 	Usage messagesUsage `json:"usage"`
-	Error messagesError `json:"error"`
+	Error wireError     `json:"error"`
 }
 
 // event takes the data of one event and says whether the answer is at its end. The provider may add kinds of events, and
 // those are passed over. Inside a block nothing is passed over: a block with a hole would go back changed.
 func (a *messagesAnswer) event(data []byte) (done bool, err error) {
-	var kind struct {
-		Type string `json:"type"`
+	kind, err := eventType(data)
+	if err != nil {
+		return false, err
 	}
-	if err := json.Unmarshal(data, &kind); err != nil {
-		return false, fmt.Errorf("%w: %w", ErrAnswer, err)
-	}
-	switch kind.Type {
+	switch kind {
 	case "message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta",
 		"message_stop", "error":
 	default:
@@ -493,17 +376,12 @@ func (a *messagesAnswer) finish() (*Answer, error) {
 	if a.reason == "" {
 		return nil, fmt.Errorf("%w: it has no stop_reason", ErrAnswer)
 	}
-	calls := false
-	for _, b := range a.blocks {
-		calls = calls || b.Type == log.BlockToolCall
-	}
-	return &Answer{Blocks: a.blocks, Stop: messagesStop(a.reason, calls), Usage: a.usage}, nil
+	stop, ok := messagesStops[a.reason]
+	return &Answer{Blocks: a.blocks, Stop: settle(stop, ok, a.blocks), Usage: a.usage}, nil
 }
 
 func (a *messagesAnswer) tell(e Event) {
-	if a.emit != nil && (e.Text != "" || e.Type == BlockToolCall) {
-		a.emit(e)
-	}
+	tell(a.emit, e)
 }
 
 // withStrings gives the object with new values for some members. All else stays as it is, also members that this program

@@ -1,7 +1,7 @@
-// Package standin holds a server that behaves like a provider of the door anthropic_messages, for tests. It answers from
-// a script of streams that were written by hand after the provider's documents, and it refuses what the provider
-// refuses. It reads and joins the JSON by itself and shares no code with the adapter, so that one mistake cannot hide in
-// both.
+// Package standin holds a server that behaves like the providers of the doors anthropic_messages, openai_responses and
+// openai_chat, for tests. It answers from a script of streams that were written by hand after the providers' documents,
+// and it refuses what the providers refuse. It reads and joins the JSON by itself and shares no code with the adapters,
+// so that one mistake cannot hide in both.
 package standin
 
 import (
@@ -49,6 +49,7 @@ type Server struct {
 	steps    []Step
 	requests []Request
 	given    []given
+	lost     int
 }
 
 // given is a thinking block that went out, with what stood before it.
@@ -79,6 +80,14 @@ func (s *Server) Requests() []Request {
 	return append([]Request(nil), s.requests...)
 }
 
+// Lost says how many reasoning items of the door openai_responses came back behind changed content. That provider refuses
+// no such request: it leaves the item out, and only says so in the answer.
+func (s *Server) Lost() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lost
+}
+
 type refusal struct {
 	status  int
 	kind    string
@@ -96,7 +105,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.requests = append(s.requests, Request{Header: r.Header.Clone(), Body: body})
-	sent, previous, no := s.check(r, body)
+	messages := r.URL.Path == "/v1/messages"
+	var sent conversation
+	var previous any
+	var no *refusal
+	switch r.URL.Path {
+	case "/v1/messages":
+		sent, previous, no = s.check(r, body)
+	case "/v1/responses":
+		sent, no = s.checkResponses(r, body)
+	case "/v1/chat/completions":
+		no = checkChat(r, body)
+	default:
+		no = &refusal{http.StatusNotFound, "not_found_error", "Not found."}
+	}
 	var step Step
 	switch {
 	case no != nil:
@@ -112,12 +134,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if step.Events > 0 {
 			events = events[:min(step.Events, len(events))]
 		}
-		s.remember(events, sent, previous)
+		switch r.URL.Path {
+		case "/v1/messages":
+			s.remember(events, sent, previous)
+		case "/v1/responses":
+			s.rememberResponses(events, sent)
+		}
 	}
 	s.mu.Unlock()
 
 	if no != nil {
-		writeError(w, no.status, map[string]any{"type": no.kind, "message": no.message})
+		writeError(w, messages, no.status, map[string]any{"type": no.kind, "message": no.message})
 		return
 	}
 	if step.CallID != "" {
@@ -137,7 +164,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if step.Details != nil {
 			e["details"] = step.Details
 		}
-		writeError(w, step.Status, e)
+		writeError(w, messages, step.Status, e)
 		return
 	}
 	w.Header().Set("content-type", "text/event-stream; charset=utf-8")
@@ -164,18 +191,26 @@ func errorType(status int) string {
 	return "api_error"
 }
 
-func writeError(w http.ResponseWriter, status int, e map[string]any) {
+func writeError(w http.ResponseWriter, messages bool, status int, e map[string]any) {
 	w.Header().Set("content-type", "application/json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, map[string]any{"type": "error", "error": e})
+	body := map[string]any{"error": e}
+	if messages {
+		body["type"] = "error"
+	} else {
+		for _, name := range []string{"param", "code"} {
+			if _, ok := e[name]; !ok {
+				e[name] = nil
+			}
+		}
+	}
+	_ = json.MarshalWrite(w, body)
 }
 
 // check refuses what the provider refuses. It gives the conversation and its last thinking block.
 func (s *Server) check(r *http.Request, body []byte) (conversation, any, *refusal) {
 	var none conversation
 	switch {
-	case r.Method != http.MethodPost || r.URL.Path != "/v1/messages":
-		return none, nil, &refusal{http.StatusNotFound, "not_found_error", "Not found."}
 	case r.Header.Get("x-api-key") == "":
 		return none, nil, &refusal{http.StatusUnauthorized, "authentication_error", "x-api-key header is required"}
 	case r.Header.Get("anthropic-version") == "":

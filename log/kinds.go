@@ -171,8 +171,9 @@ func (b *ModelStart) check(uint64) error {
 
 // Assistant is one whole answer of the model.
 type Assistant struct {
-	// Raw is the answer as the door gave it. Blocks is the neutral copy.
-	Raw         []byte  `json:"raw"`
+	// Raw is the SHA-256 of the blob that holds the answer as the door gave it. A stream repeats itself many times
+	// over, so it can be far longer than a line of the log. Blocks is the neutral copy, and a request needs no more.
+	Raw         string  `json:"raw"`
 	Blocks      []Block `json:"blocks"`
 	Stop        Stop    `json:"stop"`
 	Usage       Usage   `json:"usage"`
@@ -210,8 +211,9 @@ const (
 	BlockThinking BlockType = "thinking"
 )
 
-// Block is one block of an answer. A text has Text. A tool call has Call, Tool and Args. Thinking has Opaque, the
-// provider's own bytes, which go back unchanged.
+// Block is one block of an answer. A text has Text. A tool call has Call, Tool and Args. Thinking has only Opaque, the
+// provider's own bytes, which go back unchanged. A text and a call have Opaque too when the provider wants more back
+// than the neutral members say.
 type Block struct {
 	Type BlockType `json:"type"`
 	Text string    `json:"text,omitzero"`
@@ -226,22 +228,25 @@ type Block struct {
 func (*Assistant) Kind() Kind { return KindAssistant }
 
 func (b *Assistant) check(uint64) error {
+	if err := checkDigest(b.Raw); err != nil {
+		return err
+	}
 	for _, bl := range b.Blocks {
-		text, call, opaque := bl.Text != "", bl.Call != "" || bl.Tool != "" || bl.Args != "", len(bl.Opaque) > 0
+		text, call := bl.Text != "", bl.Call != "" || bl.Tool != "" || bl.Args != ""
 		switch bl.Type {
 		case BlockText:
-			if call || opaque {
-				return errors.New("a text block holds more than a text")
+			if call {
+				return errors.New("a text block holds a call")
 			}
 		case BlockToolCall:
-			if text || opaque {
-				return errors.New("a tool call holds more than a call")
+			if text {
+				return errors.New("a tool call holds a text")
 			}
 			if err := first(need("blocks.call", bl.Call), need("blocks.tool", bl.Tool)); err != nil {
 				return err
 			}
 		case BlockThinking:
-			if text || call || !opaque {
+			if text || call || len(bl.Opaque) == 0 {
 				return errors.New("a thinking block holds opaque bytes and nothing else")
 			}
 		default:

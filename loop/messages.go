@@ -241,11 +241,15 @@ func (b *builder) answer(seq uint64, a *log.Assistant) error {
 			// A provider may refuse a text without words. But thinking that follows in the same answer is bound to it.
 			bound := signed && slices.ContainsFunc(a.Blocks[i+1:], func(later log.Block) bool { return later.Type == log.BlockThinking })
 			if bound || !isBlank(bl.Text) {
-				b.add(door.RoleAssistant, door.Block{Type: door.BlockText, Text: bl.Text})
+				text := door.Block{Type: door.BlockText, Text: bl.Text, Answer: seq}
+				if signed {
+					text.Opaque = bl.Opaque
+				}
+				b.add(door.RoleAssistant, text)
 			}
 		case log.BlockThinking:
 			if signed {
-				b.add(door.RoleAssistant, door.Block{Type: door.BlockThinking, Opaque: bl.Opaque})
+				b.add(door.RoleAssistant, door.Block{Type: door.BlockThinking, Opaque: bl.Opaque, Answer: seq})
 			}
 		case log.BlockToolCall:
 			// A provider's id can come twice, and then nobody could tell whose result is whose. The first call keeps it.
@@ -258,7 +262,12 @@ func (b *builder) answer(seq uint64, a *log.Assistant) error {
 			}
 			b.used[id] = true
 			b.calls[log.CallRef{Answer: seq, Block: i}] = id
-			b.add(door.RoleAssistant, door.Block{Type: door.BlockToolCall, Call: id, Tool: bl.Tool, Args: bl.Args})
+			call := door.Block{Type: door.BlockToolCall, Call: id, Tool: bl.Tool, Args: bl.Args, Answer: seq}
+			// The provider's own form holds the provider's id, and it may point to thinking that is gone.
+			if signed && id == bl.Call {
+				call.Opaque = bl.Opaque
+			}
+			b.add(door.RoleAssistant, call)
 		default:
 			return fmt.Errorf("block %d has the unknown type %q", i, bl.Type)
 		}

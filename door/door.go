@@ -39,7 +39,7 @@ type Event struct {
 
 // Answer is one whole answer.
 type Answer struct {
-	// Raw is the body as the door gave it.
+	// Raw is the body as the door gave it. The log names it as a blob.
 	Raw    []byte
 	Blocks []log.Block
 	// Stop is log.StopTools only if there is a call to run.
@@ -50,9 +50,12 @@ type Answer struct {
 	ServedModel string
 }
 
-// MaxAnswer is the most bytes that the body of an answer may have. The log keeps the body and its blocks in one entry,
-// and this leaves room for both under log.MaxLine.
-const MaxAnswer = 5 << 20
+// MaxBody is the most bytes that the body of an answer may have. A provider can need some 300 bytes for one token.
+const MaxBody = 64 << 20
+
+// MaxBlocks is the most bytes that the blocks of an answer may have as JSON. They stand in one line of the log, and this
+// leaves room for the rest of the entry.
+const MaxBlocks = log.MaxLine - 64<<10
 
 var (
 	// ErrRequest says that a request cannot be sent. No try was made.
@@ -61,7 +64,7 @@ var (
 	ErrCut = errors.New("door: the answer was cut off")
 	// ErrAnswer says that an answer does not follow the rules of its door.
 	ErrAnswer = errors.New("door: the answer cannot be read")
-	// ErrTooLong says that the body of an answer is over MaxAnswer.
+	// ErrTooLong says that an answer is over MaxBody or MaxBlocks.
 	ErrTooLong = errors.New("door: the answer is too long")
 	// ErrBound says that the provider refused thinking because something before it has changed. The same request gets
 	// the same refusal. One without the older thinking does not.

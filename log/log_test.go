@@ -39,11 +39,11 @@ func allKinds() []Body {
 		&User{Item: testItem, Text: "a task with \u2028, <b>, \x00 and \"quotes\""},
 		&ModelStart{Call: 1},
 		&Assistant{
-			Raw: []byte("event: x\n\xff"),
+			Raw: testDigest,
 			Blocks: []Block{
 				{Type: BlockThinking, Opaque: []byte{0, 1, 255}},
-				{Type: BlockText, Text: "I look."},
-				{Type: BlockToolCall, Call: "toolu_01", Tool: "fetch", Args: `{"url": 1.0, broken`},
+				{Type: BlockText, Text: "I look.", Opaque: []byte("{}")},
+				{Type: BlockToolCall, Call: "toolu_01", Tool: "fetch", Args: `{"url": 1.0, broken`, Opaque: []byte("{}")},
 			},
 			Stop: StopTools, Usage: Usage{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 1 << 60}, CallID: "c", ServedModel: "m",
 		},
@@ -297,7 +297,7 @@ func TestWriterRefusesWhatTheReaderWould(t *testing.T) {
 func TestTwoCallsWithOneID(t *testing.T) {
 	twice := Block{Type: BlockToolCall, Call: "c", Tool: "send", Args: "{}"}
 	entries, err := readAll(makeLog(t, testStart(testRun),
-		&Assistant{Blocks: []Block{twice, twice}, Stop: StopTools},
+		&Assistant{Raw: testDigest, Blocks: []Block{twice, twice}, Stop: StopTools},
 		&Ask{Ask: testAsk, For: CallRef{2, 0}, Tool: "send", Touches: "It sends a letter."},
 		&Answer{Ask: testAsk, Verdict: VerdictYes, By: ByPerson},
 		&ToolStart{For: CallRef{2, 0}, Tool: "send", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest},
