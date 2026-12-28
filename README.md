@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built. There is no loop yet.** Two parts are here: the log of a run (the Go package `log`), and the function that turns a log into the next request (`loop.Messages`). The rest of this page says what Sleipnir is going to do.
+**It is being built. There is no loop yet.** Three parts are here: the log of a run (the Go package `log`), the function that turns a log into the next request (`loop.Messages`), and the first way to a model (the package `door`). The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -67,6 +67,24 @@ Until the first release the form can still change.
 `loop.Messages` builds the next request from the log and the blobs that it names, and from nothing else. The order never changes during a run: the tools, Sleipnir's own system text, the texts of the caller, the messages. A provider keeps the start of a request that it has seen before, so a new entry only adds at the end. Three kinds of entries change what stands before: `retry`, `withhold` and `compact`. They also take away the signed thinking that was bound to the old form.
 
 The files in `loop/testdata` show logs and the requests they give. `go test ./loop -update` writes them again.
+
+## The way to a model
+
+A door sends a request to a model and reads the answer as a stream. The first one is `door.NewMessages`, for `anthropic_messages`. An answer is whole or it is an error: when a stream breaks, nothing of it is used.
+
+| Why the answer ended | `stop_reason` | May its tool calls run? |
+|---|---|---|
+| `tools` | `tool_use` | Yes |
+| `done` | `end_turn`, `stop_sequence` | It has none |
+| `length` | `max_tokens`, `server_timeout` | No |
+| `window` | `model_context_window_exceeded` | No |
+| `paused` | `pause_turn` | No |
+| `refused` | `refusal` | No |
+| `invalid` | `schema_enforcement_failed`, one that this program does not know, or one that contradicts the answer | No |
+
+An answer may have at most 5 MiB as it comes over the wire.
+
+For tests there are two stand-ins. `door/fake` is a scripted model in Go. `door/standin` is a scripted provider over HTTP that also refuses what the real one refuses. In a test build the doors reach only `127.0.0.1` and `::1`, so no test calls a real model.
 
 ## What you need
 
