@@ -1,4 +1,5 @@
-// Package loop runs an agent. Today it holds how a log becomes the next request.
+// Package loop runs an agent: it asks a model, runs the tools that the model names, gives the results back and goes on
+// until an answer names no tool. The log of the run is the only truth, and each request is built from it alone.
 package loop
 
 import (
