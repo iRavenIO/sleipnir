@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built. There is no loop yet.** The log of a run is here: the Go package `log`. The rest of this page says what Sleipnir is going to do.
+**It is being built. There is no loop yet.** Two parts are here: the log of a run (the Go package `log`), and the function that turns a log into the next request (`loop.Messages`). The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -61,6 +61,12 @@ The file store keeps this in one folder:
 It runs on Linux, macOS and the BSDs, on a file system that honours `flock`.
 
 Until the first release the form can still change.
+
+## From the log to a request
+
+`loop.Messages` builds the next request from the log and the blobs that it names, and from nothing else. The order never changes during a run: the tools, Sleipnir's own system text, the texts of the caller, the messages. A provider keeps the start of a request that it has seen before, so a new entry only adds at the end. Three kinds of entries change what stands before: `retry`, `withhold` and `compact`. They also take away the signed thinking that was bound to the old form.
+
+The files in `loop/testdata` show logs and the requests they give. `go test ./loop -update` writes them again.
 
 ## What you need
 
