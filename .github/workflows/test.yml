@@ -1,0 +1,35 @@
+# Runs for each pull request and each push to main.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Check and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+      - run: make check
+      # Each test shows its name, and a test that was skipped has shown nothing.
+      - name: make test
+        shell: bash
+        run: |
+          make test GOFLAGS=-v 2>&1 | tee ../test.log
+          if grep -e '--- SKIP' ../test.log; then exit 1; fi
