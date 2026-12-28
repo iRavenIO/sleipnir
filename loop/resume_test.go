@@ -130,7 +130,9 @@ func TestACrashAtEachWrite(t *testing.T) {
 			say(log.StopTools, use("a", "send", `{"n":2}`), use("b", "send", `{"n":3}`)),
 			say(log.StopTools, use("c", "put", `{"n":4}`), use("d", "look", `{"n":5}`), use("e", "look", `{"n":6}`)), done,
 		}},
-		{"an answer that is cut off", true, []fake.Step{say(log.StopLength, use("a", "send", `{"n":1}`), use("b", "send", `{"n":`))}},
+		{"an answer that is cut off", true, []fake.Step{
+			say(log.StopLength, use("a", "send", `{"n":1}`), use("b", "send", `{"n":`)), done,
+		}},
 	} {
 		for _, kept := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, kept %v", c.name, kept), func(t *testing.T) {
@@ -159,9 +161,9 @@ func (w *world) live(at int, kept bool) (died bool) {
 	store := w.disk.Open(at, kept)
 	r, err := w.takeUp(store)
 	if err == nil {
-		_, err = r.Turn(w.t.Context())
+		_, err = r.Go(w.t.Context())
 	}
-	if store.Dead() != errors.Is(err, crashtest.ErrDead) || (err != nil && !store.Dead() && !errors.Is(err, ErrIdle)) {
+	if store.Dead() != errors.Is(err, crashtest.ErrDead) || (err == nil) == store.Dead() {
 		w.t.Fatalf("write %d: dead %v and %v", at, store.Dead(), err)
 	}
 	return store.Dead()
@@ -204,6 +206,20 @@ func check(t *testing.T, w *world, k string, once, repeat *testtools.Tool) {
 	if n := len(open(entries)); n != 0 {
 		t.Errorf("write %s: %d entries are open", k, n)
 	}
+	ends, started := 0, 0
+	for _, e := range entries {
+		switch body := e.Body.(type) {
+		case *log.End:
+			ends++
+		case *log.ModelStart:
+			if started++; body.Call != started {
+				t.Errorf("write %s: model call %d has the number %d", k, started, body.Call)
+			}
+		}
+	}
+	if _, ok := entries[len(entries)-1].Body.(*log.End); !ok || ends != 1 {
+		t.Errorf("write %s: %d ends, the last entry is %s", k, ends, entries[len(entries)-1].Body.Kind())
+	}
 }
 
 // A once call whose end was not kept is not run again, and the model is told.
@@ -213,16 +229,16 @@ func TestAOnceCallThatWasCutOff(t *testing.T) {
 	w := newWorld(t, []fake.Step{say(log.StopTools, use("a", "send", "{}")), done}, send)
 	r := must[*Run](t)(w.start(w.disk.Open(0, false)))
 	r.cfg.Store = &failsOnce{Store: r.cfg.Store, at: 6}
-	if _, err := r.Turn(t.Context()); !errors.Is(err, log.ErrBroken) {
+	if _, err := r.Go(t.Context()); !errors.Is(err, log.ErrBroken) {
 		t.Fatal(err)
 	}
 	r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-	if _, err := r.Turn(t.Context()); err != nil {
+	if _, err := r.Go(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	same(t, neutral(w.entries()), []string{
+	sameWords(t, neutral(w.entries()), []string{
 		`start`, `user "Go."`, `model_start`, `assistant tools call send {}`, `tool_start of call 1, send once`,
-		`resume`, fmt.Sprintf("tool_end of entry 5, unknown %q", textCrashed), `model_start`, `assistant done text "Done."`,
+		`resume`, fmt.Sprintf("tool_end of entry 5, unknown %q", textCrashed), `model_start`, `assistant done text "Done."`, `end completed done`,
 	})
 	if open := w.entries()[5].Body.(*log.Resume).Open; !slices.Equal(open, []uint64{5}) || send.Runs() != 1 {
 		t.Errorf("open %v, %d runs", open, send.Runs())
@@ -237,14 +253,14 @@ func TestACallWhoseToolHasChanged(t *testing.T) {
 			w := newWorld(t, []fake.Step{say(log.StopTools, use("a", "act", "{}")), done}, bench.New("act", began, nil))
 			r := must[*Run](t)(w.start(w.disk.Open(0, false)))
 			r.cfg.Store = &failsOnce{Store: r.cfg.Store, at: 6}
-			_, _ = r.Turn(t.Context())
+			_, _ = r.Go(t.Context())
 			act := bench.New("act", now, nil)
 			w.tools = nil
 			if now != "" {
 				w.tools = []tool.Tool{act}
 			}
 			r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-			if _, err := r.Turn(t.Context()); err != nil {
+			if _, err := r.Go(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			if words := neutral(w.entries()); !strings.HasPrefix(words[6], "tool_end of entry 5, "+want) || act.Runs() != 0 {
@@ -262,7 +278,7 @@ func TestAModelCallThatKillsTheProgram(t *testing.T) {
 	die := func(times int) {
 		t.Helper()
 		for range times {
-			if _, err := r.Turn(t.Context()); !errors.Is(err, kills) {
+			if _, err := r.Go(t.Context()); !errors.Is(err, kills) {
 				t.Fatalf("%v after %v", err, neutral(w.entries()))
 			}
 			r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
@@ -272,8 +288,8 @@ func TestAModelCallThatKillsTheProgram(t *testing.T) {
 	if end := r.Ended(); end == nil || end.Cause != CauseResumeLoop || end.Result != log.ResultFailed {
 		t.Fatalf("the end is %+v", end)
 	}
-	if _, err := r.Turn(t.Context()); !errors.Is(err, ErrIdle) {
-		t.Errorf("an ended run went on: %v", err)
+	if end, err := r.Go(t.Context()); err != nil || end.Cause != CauseResumeLoop {
+		t.Errorf("an ended run went on: %v, %v", end, err)
 	}
 	// A message opens it again, and the count begins anew.
 	w.send("Try again.")
@@ -300,10 +316,10 @@ func TestTwoHolders(t *testing.T) {
 	w := newWorld(t, []fake.Step{say(log.StopTools, use("a", "send", "{}")), done}, send)
 	first := must[*Run](t)(w.start(w.disk.Open(0, false)))
 	second := must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-	if _, err := first.Turn(t.Context()); !errors.Is(err, log.ErrConflict) || send.Runs() != 0 {
+	if _, err := first.Go(t.Context()); !errors.Is(err, log.ErrConflict) || send.Runs() != 0 {
 		t.Errorf("the first holder: %v, %d runs", err, send.Runs())
 	}
-	if _, err := second.Turn(t.Context()); err != nil || send.Runs() != 1 {
+	if _, err := second.Go(t.Context()); err != nil || send.Runs() != 1 {
 		t.Errorf("the second holder: %v, %d runs", err, send.Runs())
 	}
 }
@@ -312,12 +328,12 @@ func TestTwoHolders(t *testing.T) {
 func TestARunThatWaits(t *testing.T) {
 	w := newWorld(t, []fake.Step{done, say(log.StopDone, text("Again."))})
 	r := must[*Run](t)(w.start(w.disk.Open(0, false)))
-	must[log.Stop](t)(r.Turn(t.Context()))
+	must[*log.End](t)(r.Go(t.Context()))
 	n := len(w.entries())
 	for range 5 {
 		r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-		if _, err := r.Turn(t.Context()); !errors.Is(err, ErrIdle) {
-			t.Errorf("got %v", err)
+		if end, err := r.Go(t.Context()); err != nil || end.Cause != CauseDone {
+			t.Errorf("got %v, %v", end, err)
 		}
 	}
 	if len(w.entries()) != n {
@@ -325,8 +341,8 @@ func TestARunThatWaits(t *testing.T) {
 	}
 	w.send("More.")
 	r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-	if stop, err := r.Turn(t.Context()); stop != log.StopDone || err != nil {
-		t.Errorf("got %s, %v", stop, err)
+	if end, err := r.Go(t.Context()); err != nil || end.Cause != CauseDone {
+		t.Errorf("got %v, %v", end, err)
 	}
 }
 
@@ -339,7 +355,7 @@ func olderWorld(t *testing.T, cut int) (*world, *testtools.Tool) {
 		say(log.StopTools, use("a", "send", "{}")), done, say(log.StopDone, text("I looked.")),
 	}, send)
 	r := must[*Run](t)(w.start(w.disk.Open(0, false)))
-	must[log.Stop](t)(r.Turn(t.Context()))
+	must[*log.End](t)(r.Go(t.Context()))
 	if send.Runs() != 1 {
 		t.Fatal("the tool did not run")
 	}
@@ -378,7 +394,7 @@ func TestAnOlderCopy(t *testing.T) {
 			if end := r.Ended(); end == nil || end.Cause != CauseOlderCopy || end.Result != log.ResultFailed {
 				t.Fatalf("the end is %+v", end)
 			}
-			if _, err := r.Turn(t.Context()); !errors.Is(err, ErrIdle) || send.Runs() != 1 {
+			if end, err := r.Go(t.Context()); err != nil || end.Cause != CauseOlderCopy || send.Runs() != 1 {
 				t.Errorf("it went on: %v, %d runs", err, send.Runs())
 			}
 			resume := w.entries()[n].Body.(*log.Resume)
@@ -412,7 +428,7 @@ func TestAnOlderCopy(t *testing.T) {
 			if r.Ended() != nil {
 				t.Fatalf("it was refused again")
 			}
-			if _, err := r.Turn(t.Context()); err != nil && !errors.Is(err, fake.ErrEmpty) {
+			if _, err := r.Go(t.Context()); err != nil && !errors.Is(err, fake.ErrEmpty) {
 				t.Error(err)
 			}
 			// What the model asks for from now on is a new call.
@@ -435,14 +451,14 @@ func TestALogThatIsGone(t *testing.T) {
 func TestAnOlderCopyOfARunThatHadEnded(t *testing.T) {
 	w := newWorld(t, []fake.Step{done})
 	r := must[*Run](t)(w.start(w.disk.Open(0, false)))
-	must[log.Stop](t)(r.Turn(t.Context()))
+	must[*log.End](t)(r.Go(t.Context()))
 	if err := r.end(t.Context(), CauseResumeLoop, textGivenUp); err != nil {
 		t.Fatal(err)
 	}
 	_ = w.keeper.Note(t.Context(), w.id, 9)
 	w.send("More.")
 	r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-	if _, err := r.Turn(t.Context()); !errors.Is(err, ErrIdle) || !r.refused() {
+	if _, err := r.Go(t.Context()); err != nil || !r.refused() {
 		t.Errorf("got %v, %v", err, neutral(w.entries()))
 	}
 }
@@ -506,8 +522,8 @@ func TestASleepWhileAnOlderCopyIsAccepted(t *testing.T) {
 		r := must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
 		w.send("Yes.")
 		keeper.slow = true
-		if stop, err := r.Turn(t.Context()); stop != log.StopDone || err != nil || time.Since(began) < 5*time.Minute {
-			t.Fatalf("got %s, %v after %v", stop, err, time.Since(began))
+		if end, err := r.Go(t.Context()); err != nil || end.Cause != CauseDone || time.Since(began) < 5*time.Minute {
+			t.Fatalf("got %v, %v after %v", end, err, time.Since(began))
 		}
 		sent, _ := w.request().Bytes()
 		if !strings.Contains(string(sent), olderCopy) || send.Runs() != 1 || neutral(w.entries())[8] != `user "Yes."` {
@@ -532,7 +548,7 @@ func TestACrashWhileAnOlderCopyIsRefused(t *testing.T) {
 			if !r.refused() {
 				t.Fatalf("write %d: not refused: %v", k, neutral(w.entries()))
 			}
-			if _, err := r.Turn(t.Context()); !errors.Is(err, ErrIdle) || send.Runs() != 1 {
+			if end, err := r.Go(t.Context()); err != nil || end.Cause != CauseOlderCopy || send.Runs() != 1 {
 				t.Errorf("write %d: %v, %d runs", k, err, send.Runs())
 			}
 		}
@@ -542,19 +558,19 @@ func TestACrashWhileAnOlderCopyIsRefused(t *testing.T) {
 			w.send("Yes.")
 			store := w.disk.Open(k, kept)
 			r := must[*Run](t)(w.takeUp(store))
-			_, err := r.Turn(t.Context())
+			_, err := r.Go(t.Context())
 			died = store.Dead()
 			if died != errors.Is(err, crashtest.ErrDead) {
 				t.Fatalf("write %d: dead %v and %v", k, died, err)
 			}
 			if died {
 				r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-				if _, err := r.Turn(t.Context()); err != nil && !errors.Is(err, ErrIdle) {
+				if _, err := r.Go(t.Context()); err != nil {
 					t.Fatalf("write %d: %v", k, err)
 				}
 			}
 			words := strings.Join(neutral(w.entries()), "\n")
-			if strings.Count(words, `user "Yes."`) != 1 || strings.Count(words, "end failed older_copy") != 1 || send.Runs() != 1 || r.Ended() != nil {
+			if strings.Count(words, `user "Yes."`) != 1 || strings.Count(words, "end failed older_copy") != 1 || send.Runs() != 1 || r.refused() {
 				t.Errorf("write %d: %d runs\n%s", k, send.Runs(), words)
 			}
 		}
@@ -567,12 +583,12 @@ func TestAnOlderCopyWithoutAPerson(t *testing.T) {
 	w := newWorld(t, []fake.Step{say(log.StopTools, use("a", "send", "{}")), done}, bench.New("send", log.EffectOnce, nil))
 	w.person = false
 	r := must[*Run](t)(w.start(w.disk.Open(0, false)))
-	must[log.Stop](t)(r.Turn(t.Context()))
+	must[*log.End](t)(r.Go(t.Context()))
 	w.disk.Cut(4)
 	must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
 	w.send("Go on.")
 	r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-	if _, err := r.Turn(t.Context()); !errors.Is(err, ErrIdle) || !r.refused() {
+	if _, err := r.Go(t.Context()); err != nil || !r.refused() {
 		t.Errorf("got %v", err)
 	}
 }
@@ -598,9 +614,9 @@ func TestAProcessThatSlept(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var bench testtools.Bench
 				began := time.Now()
-				send := bench.New("send", log.EffectOnce, func(ctx context.Context, _ int, _ tool.Call) (tool.Result, error) {
+				send := bench.New("send", log.EffectOnce, func(ctx context.Context, n int, _ tool.Call) (tool.Result, error) {
 					select {
-					case <-time.After(20 * time.Minute):
+					case <-time.After(20 * time.Minute / time.Duration(n*n)): // both together stay inside the running time
 						return tool.Result{Text: "sent"}, nil
 					case <-ctx.Done():
 						return tool.Result{}, ctx.Err()
@@ -615,8 +631,8 @@ func TestAProcessThatSlept(t *testing.T) {
 					return now
 				}
 				r := must[*Run](t)(w.start(w.disk.Open(0, false)))
-				if stop, err := r.Turn(t.Context()); stop != log.StopDone || err != nil {
-					t.Fatalf("got %s, %v", stop, err)
+				if end, err := r.Go(t.Context()); err != nil || end.Cause != CauseDone {
+					t.Fatalf("got %v, %v", end, err)
 				}
 				words := neutral(w.entries())
 				if jump == 0 {
@@ -625,9 +641,9 @@ func TestAProcessThatSlept(t *testing.T) {
 					}
 					return
 				}
-				same(t, words[4:], []string{
+				sameWords(t, words[4:], []string{
 					`tool_start of call 1, send once`, fmt.Sprintf("tool_end of entry 5, unknown %q", textUnknown),
-					fmt.Sprintf("tool_end of call 2, skipped %q", textStopped), `resume`, `model_start`, `assistant done text "Done."`,
+					fmt.Sprintf("tool_end of call 2, skipped %q", textStopped), `resume`, `model_start`, `assistant done text "Done."`, `end completed done`,
 				})
 				resume := w.entries()[7].Body.(*log.Resume)
 				if resume.Slept != 3610 || len(resume.Open) != 0 || send.Runs() != 1 {
@@ -645,7 +661,7 @@ func TestAProcessThatSlept(t *testing.T) {
 func TestAnotherForm(t *testing.T) {
 	w := newWorld(t, []fake.Step{done, say(log.StopDone, text("Again."))})
 	r := must[*Run](t)(w.start(w.disk.Open(0, false)))
-	must[log.Stop](t)(r.Turn(t.Context()))
+	must[*log.End](t)(r.Go(t.Context()))
 	entries := w.entries()
 	entries[0].Body.(*log.Start).Fmt = Fmt + 1
 	for _, n := range []int{1, len(entries)} {
@@ -657,8 +673,8 @@ func TestAnotherForm(t *testing.T) {
 		}
 		w.send("More.")
 		r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-		if stop, err := r.Turn(t.Context()); stop != log.StopDone || err != nil {
-			t.Fatalf("with %d entries: %s, %v", n, stop, err)
+		if end, err := r.Go(t.Context()); err != nil || end.Cause != CauseDone {
+			t.Fatalf("with %d entries: %v, %v", n, end, err)
 		}
 		retries := 0
 		for _, e := range w.entries() {
@@ -690,13 +706,13 @@ func TestAYesThatTheKeeperMustHear(t *testing.T) {
 	w.keeper = deafKeeper{keeper}
 	n := len(w.entries())
 	r := must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-	if _, err := r.Turn(t.Context()); err == nil || len(w.entries()) != n {
+	if _, err := r.Go(t.Context()); err == nil || len(w.entries()) != n {
 		t.Fatalf("it went on without the keeper: %v, %v", err, neutral(w.entries()))
 	}
 	w.keeper = keeper
 	r = must[*Run](t)(w.takeUp(w.disk.Open(0, false)))
-	must[log.Stop](t)(r.Turn(t.Context()))
-	if send.Runs() != 1 || r.Ended() != nil {
+	must[*log.End](t)(r.Go(t.Context()))
+	if send.Runs() != 1 || r.refused() {
 		t.Errorf("%d runs, %v", send.Runs(), neutral(w.entries()))
 	}
 	// The run goes far beyond the entry of the yes, and then the log is put back to just that entry.

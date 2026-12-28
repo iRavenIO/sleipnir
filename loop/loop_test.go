@@ -63,13 +63,15 @@ func start(t *testing.T, steps []fake.Step, tools ...tool.Tool) *fixture {
 }
 
 // turn takes a turn that must end well, and checks that the file holds what the run remembers.
-func (f *fixture) turn(t *testing.T, want log.Stop) []string {
+// turn lets the run go on to its end, and gives what stands in the log before that end.
+func (f *fixture) turn(t *testing.T, cause string) []string {
 	t.Helper()
-	stop, err := f.Turn(t.Context())
-	if err != nil || stop != want {
-		t.Fatalf("the turn ended with %q and %v, want %q", stop, err, want)
+	end, err := f.Go(t.Context())
+	if err != nil || end == nil || end.Cause != cause {
+		t.Fatalf("the run ended with %+v and %v, want %s", end, err, cause)
 	}
-	return f.words(t)
+	words := f.words(t)
+	return words[:len(words)-1]
 }
 
 func (f *fixture) words(t *testing.T) []string {
@@ -84,7 +86,7 @@ func (f *fixture) words(t *testing.T) []string {
 	return neutral(kept)
 }
 
-func same(t *testing.T, got, want []string) {
+func sameWords(t *testing.T, got, want []string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -100,7 +102,7 @@ func TestRunWithFiveCalls(t *testing.T) {
 		say(log.StopTools, use("a", "look", `{"n":4}`), use("e", "send", `{"n":5}`)),
 		done,
 	}, look, send, put)
-	same(t, f.turn(t, log.StopDone), []string{
+	sameWords(t, f.turn(t, CauseDone), []string{
 		`start`,
 		`user "Go."`,
 		`model_start`,
@@ -161,7 +163,7 @@ func TestReadsOverlapAndOthersRunAlone(t *testing.T) {
 	send := bench.New("send", log.EffectOnce, nil)
 	f := start(t, []fake.Step{say(log.StopTools,
 		use("a", "look", "{}"), use("b", "look", "{}"), use("c", "send", "{}"), use("d", "send", "{}"), use("e", "look", "{}")), done}, look, send)
-	f.turn(t, log.StopDone)
+	f.turn(t, CauseDone)
 	if bench.Most() != 2 || bench.Clashes() != 0 || look.Runs() != 3 || send.Runs() != 2 {
 		t.Errorf("most %d, clashes %d, runs %d and %d", bench.Most(), bench.Clashes(), look.Runs(), send.Runs())
 	}
@@ -177,13 +179,13 @@ func TestAtMostEightSideBySide(t *testing.T) {
 		})
 		var calls []log.Block
 		for i := range 30 {
-			calls = append(calls, use(fmt.Sprint(i), "look", "{}"))
+			calls = append(calls, use(fmt.Sprint(i), "look", fmt.Sprintf(`{"n":%d}`, i)))
 		}
 		f := start(t, []fake.Step{say(log.StopTools, calls...), done}, look)
 		over := make(chan struct{})
 		go func() {
 			defer close(over)
-			f.turn(t, log.StopDone)
+			f.turn(t, CauseDone)
 		}()
 		synctest.Wait() // until nothing moves any more: whoever may run is running
 		if n := look.Runs(); n != maxSideBySide {
@@ -260,7 +262,7 @@ func TestHowACallEnds(t *testing.T) {
 			var mu sync.Mutex
 			var reports []string
 			f.cfg.Report = func(s string) { mu.Lock(); defer mu.Unlock(); reports = append(reports, s) }
-			words := f.turn(t, log.StopDone)
+			words := f.turn(t, CauseDone)
 			if got := words[5]; got != "tool_end of entry 5, "+c.want {
 				t.Errorf("got %s", got)
 			}
@@ -300,14 +302,14 @@ func TestStoppedCalls(t *testing.T) {
 			})
 			after := bench.New("after", log.EffectOnce, nil)
 			f := start(t, []fake.Step{say(log.StopTools, use("a", "act", "{}"), use("b", "after", "{}"))}, act, after)
-			if _, err := f.Turn(ctx); !errors.Is(err, context.Canceled) {
+			if _, err := f.Go(ctx); !errors.Is(err, context.Canceled) {
 				t.Fatalf("got %v", err)
 			}
 			words := f.words(t)
 			if act.Runs() != 1 || after.Runs() != 0 {
 				t.Errorf("they ran %d and %d times", act.Runs(), after.Runs())
 			}
-			same(t, slices.Sorted(slices.Values(words[5:])), slices.Sorted(slices.Values([]string{
+			sameWords(t, slices.Sorted(slices.Values(words[5:])), slices.Sorted(slices.Values([]string{
 				"tool_end of entry 5, " + want, fmt.Sprintf("tool_end of call 2, skipped %q", textStopped),
 			})))
 			if req, err := Messages(t.Context(), f.Entries(), f.store); err != nil || req.Open != 0 {
@@ -335,7 +337,7 @@ func TestNoNoteNoRun(t *testing.T) {
 		act := bench.New("act", effect, nil)
 		f := start(t, []fake.Step{say(log.StopTools, use("a", "act", "{}")), done}, act)
 		f.cfg.Keeper = &badKeeper{from: 2}
-		words := f.turn(t, log.StopDone)
+		words := f.turn(t, CauseDone)
 		want := fmt.Sprintf("tool_end of entry 5, error %q", textNoNote)
 		if runs == 1 {
 			want = `tool_end of entry 5, ok "{}"`
@@ -366,26 +368,23 @@ func TestCallsThatDoNotRun(t *testing.T) {
 		stop log.Stop
 		call log.Block
 		want string
+		end  string
 	}{
-		{"invalid", log.StopInvalid, use("a", "act", "{}"), textCutOff},
-		{"length", log.StopLength, use("a", "act", `{"path":"cu`), textCutOff},
-		{"refused", log.StopRefused, use("a", "act", "{}"), textNotRun},
-		{"window", log.StopWindow, use("a", "act", "{}"), textNotRun},
-		{"paused", log.StopPaused, use("a", "act", "{}"), textNotRun},
-		{"done", log.StopDone, use("a", "act", "{}"), textNotRun},
-		{"an unknown tool", log.StopTools, use("a", "rm", "{}"), `There is no tool with the name "rm".`},
-		{"no object", log.StopTools, use("a", "act", "[]"), textNoObject},
-		{"broken arguments", log.StopTools, use("a", "act", `{"a":1,"a":2}`), textNoObject},
+		{"invalid", log.StopInvalid, use("a", "act", "{}"), textCutOff, CauseDone},
+		{"length", log.StopLength, use("a", "act", `{"path":"cu`), textCutOff, CauseDone},
+		{"refused", log.StopRefused, use("a", "act", "{}"), textNotRun, CauseModelRefused},
+		{"window", log.StopWindow, use("a", "act", "{}"), textNotRun, CauseContextFull},
+		{"paused", log.StopPaused, use("a", "act", "{}"), textNotRun, CauseDone},
+		{"done", log.StopDone, use("a", "act", "{}"), textNotRun, CauseDone},
+		{"an unknown tool", log.StopTools, use("a", "rm", "{}"), `There is no tool with the name "rm".`, CauseDone},
+		{"no object", log.StopTools, use("a", "act", "[]"), textNoObject, CauseDone},
+		{"broken arguments", log.StopTools, use("a", "act", `{"a":1,"a":2}`), textNoObject, CauseDone},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var bench testtools.Bench
 			act := bench.New("act", log.EffectRead, nil)
 			f := start(t, []fake.Step{say(c.stop, c.call), done}, act)
-			stop := c.stop
-			if stop == log.StopTools {
-				stop = log.StopDone
-			}
-			words := f.turn(t, stop)
+			words := f.turn(t, c.end)
 			if want := fmt.Sprintf("tool_end of call 1, skipped %q", c.want); words[4] != want || act.Runs() != 0 {
 				t.Errorf("got %s, %d runs", words[4], act.Runs())
 			}
@@ -411,7 +410,7 @@ func TestMessageWhileTheModelAnswers(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	same(t, f.turn(t, log.StopDone), []string{
+	sameWords(t, f.turn(t, CauseDone), []string{
 		`start`, `user "Go."`, `model_start`,
 		`assistant tools text "I act." call act {}`, `tool_start of call 1, act read`, `tool_end of entry 5, ok "{}"`,
 		`user "Be quick."`, `model_start`, `assistant done text "Done."`,
@@ -450,13 +449,13 @@ func TestNothingRunsWithoutItsEntry(t *testing.T) {
 		act := bench.New("act", log.EffectOnce, nil)
 		f := start(t, []fake.Step{say(log.StopTools, use("a", "act", "{}"), use("b", "act", "{}")), done}, act)
 		f.cfg.Store = &failing{f.store, from}
-		if _, err := f.Turn(t.Context()); !errors.Is(err, log.ErrConflict) {
+		if _, err := f.Go(t.Context()); !errors.Is(err, log.ErrConflict) {
 			t.Errorf("from %d: %v", from, err)
 		}
 		if act.Runs() != runs {
 			t.Errorf("from %d: it ran %d times, want %d", from, act.Runs(), runs)
 		}
-		if _, err := f.Turn(t.Context()); !errors.Is(err, log.ErrConflict) || act.Runs() != runs {
+		if _, err := f.Go(t.Context()); !errors.Is(err, log.ErrConflict) || act.Runs() != runs {
 			t.Errorf("from %d: it went on: %v", from, err)
 		}
 	}
@@ -484,7 +483,7 @@ func TestNothingIsWrittenAfterAFailure(t *testing.T) {
 	f := start(t, []fake.Step{say(log.StopTools, use("a", "act", "{}"), use("b", "act", "{}")), done}, act)
 	f.cfg.Store = &failsOnce{Store: f.store, at: 6} // the end of the first call
 	for range 2 {
-		if _, err := f.Turn(t.Context()); !errors.Is(err, log.ErrBroken) {
+		if _, err := f.Go(t.Context()); !errors.Is(err, log.ErrBroken) {
 			t.Errorf("got %v", err)
 		}
 	}
@@ -503,19 +502,20 @@ func TestStartTwice(t *testing.T) {
 		}
 	}
 	again()
-	want := []string{`start`, `user "Go."`, `model_start`, `assistant done text "Done."`}
-	same(t, f.turn(t, log.StopDone), want)
+	want := []string{`start`, `user "Go."`, `model_start`, `assistant done text "Done."`, `end completed done`}
+	f.turn(t, CauseDone)
+	sameWords(t, f.words(t), want)
 	again() // now the task is in the log
 	if err := f.takeItems(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	same(t, f.words(t), want)
+	sameWords(t, f.words(t), want)
 	create.Task = "Something else."
 	again()
 	if err := f.takeItems(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	same(t, f.words(t), want)
+	sameWords(t, f.words(t), want)
 }
 
 func TestAnItemThatNobodyCanRead(t *testing.T) {
@@ -525,7 +525,7 @@ func TestAnItemThatNobodyCanRead(t *testing.T) {
 	if err := f.store.PutItem(t.Context(), log.NewItemID(), []byte(`{"kind":"later"}`)); err != nil {
 		t.Fatal(err)
 	}
-	f.turn(t, log.StopDone)
+	f.turn(t, CauseDone)
 	if err := f.takeItems(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +551,7 @@ func TestLongResult(t *testing.T) {
 		return tool.Result{Text: results[n-1]}, nil
 	})
 	f := start(t, []fake.Step{say(log.StopTools, use("a", "act", "{}")), say(log.StopTools, use("b", "act", "{}")), done}, act)
-	f.turn(t, log.StopDone)
+	f.turn(t, CauseDone)
 	end := f.Entries()[5].Body.(*log.ToolEnd)
 	if end.Cut == nil || end.Cut.Size != int64(len(long)) || !strings.HasPrefix(end.Text, "first") || !strings.HasSuffix(end.Text, "last") {
 		t.Fatalf("got %+v", end.Cut)

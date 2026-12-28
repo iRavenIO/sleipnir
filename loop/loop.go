@@ -48,7 +48,9 @@ type Create struct {
 	// System are the texts of the caller in their order.
 	System []string
 	// Task is the first message of the person.
-	Task      string
+	Task string
+	// Limits are the limits of the run. A limit of 0 becomes 50 turns for each message, 30 minutes of running time or 300
+	// model calls for the whole run. Those are also the most that a run can have.
 	Limits    log.Limits
 	Window    int
 	Person    bool
@@ -58,19 +60,24 @@ type Create struct {
 }
 
 // Run is a run that this process holds. It keeps the entries in memory and never reads the log again. Its methods must
-// not be called from several goroutines at once.
+// not be called from several goroutines at once, but for Look.
 type Run struct {
 	cfg    Config
 	id     string
 	model  string
 	person bool
+	limits log.Limits
+	look   chan struct{}
 	// unreadable are the items of the inbox that were reported.
 	unreadable map[string]bool
 	tools      map[string]knownTool
 
 	mu      sync.Mutex
 	entries []log.Entry
-	broken  error // the first write that failed, after which nothing more is written
+	read    time.Time // when the clock was read last
+	slept   int64     // seconds that the process slept and that are not yet in the log
+	asleep  bool      // whether it slept, also when nothing is to be written about it
+	broken  error     // the first write that failed, after which nothing more is written
 	items   map[string]bool
 	calls   int // how many model calls have begun
 }
@@ -94,7 +101,7 @@ func newRun(cfg Config, id, model string) (*Run, error) {
 	if cfg.Report == nil {
 		cfg.Report = func(string) {}
 	}
-	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, unreadable: map[string]bool{}, items: map[string]bool{}}
+	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, unreadable: map[string]bool{}, look: make(chan struct{}, 1), items: map[string]bool{}, read: cfg.Now().Round(0)}
 	for _, t := range cfg.Tools {
 		name, effect := t.Name(), t.Effect()
 		_, twice := r.tools[name]
@@ -130,6 +137,9 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 		return nil, fmt.Errorf("loop: the keeper: %w", err)
 	} else if kept > 1 {
 		return nil, ErrLogLost
+	}
+	if c.Limits, err = fillLimits(c.Limits); err != nil {
+		return nil, err
 	}
 	start := &log.Start{
 		Run: c.Run, Parent: c.Parent, Program: cfg.Program, Fmt: Fmt, Model: c.Model, Door: c.Door, Window: c.Window,
@@ -180,7 +190,7 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	if _, err := r.append(ctx, start); err != nil {
 		return nil, err
 	}
-	r.person = c.Person
+	r.person, r.limits = c.Person, c.Limits
 	return r, nil
 }
 
@@ -215,7 +225,7 @@ func (r *Run) append(ctx context.Context, body log.Body) (log.Entry, error) {
 	if r.broken != nil {
 		return log.Entry{}, r.broken
 	}
-	e, err := r.cfg.Store.Append(context.WithoutCancel(ctx), uint64(len(r.entries))+1, log.NewEntry(r.cfg.Now(), body))
+	e, err := r.cfg.Store.Append(context.WithoutCancel(ctx), uint64(len(r.entries))+1, log.NewEntry(r.readClock(), body))
 	if err != nil {
 		r.broken = fmt.Errorf("loop: writing %s: %w", body.Kind(), err)
 		return log.Entry{}, r.broken
