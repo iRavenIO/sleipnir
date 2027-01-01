@@ -31,6 +31,8 @@ type Config struct {
 	Tools []tool.Tool
 	// Policy says what the run may do. Its zero value allows no model, and no tool without a question.
 	Policy policy.Policy
+	// Points are where this program has a say of its own.
+	Points Points
 	// Asker is told of each question to the person. It may be nil.
 	Asker Asker
 	// LeaveAtAsk makes Go come back with a *Waits when a question has no answer, in place of waiting for one.

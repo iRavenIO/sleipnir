@@ -204,6 +204,8 @@ func cutPoint(entries []log.Entry, tail int) uint64 {
 		switch body := entries[i].Body.(type) {
 		case *log.User:
 			size += len(body.Text)
+		case *log.GoOn:
+			size += len(body.Text)
 		case *log.Assistant:
 			for _, b := range body.Blocks {
 				size += len(b.Text) + len(b.Tool) + len(b.Args)

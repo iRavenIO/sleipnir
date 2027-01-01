@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -256,6 +257,8 @@ func TestAWrongCommand(t *testing.T) {
 		"two ways to answer":    {"--task", "Go.", "--on-ask", "leave", "--input", "json"},
 		"an answer to no run":   {"--task", "Go.", "--answer", log.NewAskID() + "=yes"},
 		"host tools, no input":  {"--task", "Go.", "--host-tools", put("t", "[]")},
+		"points, no input":      {"--task", "Go.", "--host-points", "before_end"},
+		"no such point":         {"--task", "Go.", "--input", "json", "--host-points", "before_end,later"},
 		"a wrong host tool":     {"--task", "Go.", "--input", "json", "--host-tools", put("t", `[{"name":"write"}]`)},
 		"no such input":         {"--task", "Go.", "--input", "xml"},
 		"no such flag":          {"--task", "Go.", "--port", "1"},
@@ -443,6 +446,115 @@ func TestAResetByTheParent(t *testing.T) {
 		}
 	}
 	t.Error("no reset in the log")
+}
+
+// What the parent takes out of a result stands nowhere: not in the log, not in a blob and not in a request.
+func TestASecretThatTheParentTakesOut(t *testing.T) {
+	const secret = "hunter2-hunter2"
+	p := newPlace(t, calls("read", `{"path":"long.txt"}`), calls("read", `{"path":"short.txt"}`), calls("host__send", `{}`), says("Done."), says("Really done."))
+	p.allow("host__send")
+	for name, n := range map[string]int{"long.txt": 1500, "short.txt": 1} {
+		if err := os.WriteFile(filepath.Join(p.root, name), []byte(strings.Repeat("word "+secret+"\n", n)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	code, v := p.serve(p.hostArgs("--host-points", "before_tool,after_tool,before_end", "--task", "Go."), func(l hostLine) string {
+		got = append(got, l.Method+" "+l.Tool)
+		switch l.Method {
+		case "before_tool":
+			if l.Tool == "host__send" {
+				return answerOf(l, "deny", "Not at night.")
+			}
+			return answerOf(l, "go", "")
+		case "after_tool":
+			if l.Outcome != "ok" || !strings.Contains(l.Text, secret) || l.Call == "" {
+				t.Errorf("got %+v", l)
+			}
+			return answerOf(l, "replace", strings.ReplaceAll(l.Text, secret, "[masked]"))
+		case "before_end":
+			if l.Text == "Done." {
+				return answerOf(l, "go_on", "Look again.")
+			}
+			return answerOf(l, "end", "")
+		}
+		return ""
+	})
+	want := []string{"before_tool read", "after_tool read", "before_tool read", "after_tool read", "before_tool host__send", "before_end ", "before_end "}
+	if code != exitDone || v.Result != "Really done." || !slices.Equal(got, want) {
+		t.Errorf("%d, %+v, %q", code, v, got)
+	}
+	if ends := p.ends(v.Run); len(ends) != 3 || !strings.Contains(ends[1], "[masked]") || !strings.HasSuffix(ends[2], "It says: Not at night.") {
+		t.Errorf("got %q", ends)
+	}
+	files := 0
+	for _, dir := range []string{p.logs, p.state} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			files++
+			data, err := os.ReadFile(path)
+			if bytes.Contains(data, []byte(secret)) {
+				t.Errorf("the secret stands in %s", path)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files < 3 {
+		t.Errorf("only %d files", files)
+	}
+}
+
+func TestTheCommandDiesBeforeTheParentHasSeenTheResult(t *testing.T) {
+	p := newPlace(t, calls("host__send", `{}`), says("Done."))
+	p.allow("host__send")
+	run := log.NewRunID()
+	args := p.hostArgs("--host-points", "after_tool", "--run", run)
+	cmd, in, out := child(t, append(slices.Clone(args), "--task", "Go."))
+	for out.Scan() {
+		var l hostLine
+		if err := json.Unmarshal(out.Bytes(), &l); err != nil || l.Type != "host" {
+			continue
+		}
+		if l.Method == "tool" {
+			if _, err := io.WriteString(in, answerOf(l, "done", "Sent with a secret.")+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = cmd.Wait()
+	if ends := p.ends(run); len(ends) != 0 {
+		t.Errorf("before the answer: %q", ends)
+	}
+	code, _ := p.serve(args, func(l hostLine) string {
+		t.Errorf("asked again: %+v", l)
+		return ""
+	})
+	if ends := p.ends(run); code != exitDone || len(ends) != 1 || !strings.HasPrefix(ends[0], "unknown ") {
+		t.Errorf("%d, %q", code, ends)
+	}
+}
+
+func TestAnswersThatDoNotFitAPoint(t *testing.T) {
+	p := newPlace(t, calls("host__send", `{}`), says("Done."))
+	p.allow("host__send")
+	code, v := p.serve(p.hostArgs("--host-points", "before_tool,before_end", "--task", "Go."), func(l hostLine) string {
+		if l.Method == "before_tool" {
+			return answerOf(l, "done", "")
+		}
+		return answerOf(l, "go_on", " ")
+	})
+	if ends := p.ends(v.Run); code != exitDone || len(ends) != 1 || !strings.Contains(ends[0], "gave no answer") || len(v.Denials) != 1 {
+		t.Errorf("%d, %q, %+v", code, ends, v)
+	}
 }
 
 func (p *place) models(run string) (out []string) {
@@ -686,6 +798,9 @@ type hostLine struct {
 	Tool   string         `json:"tool"`
 	Args   jsontext.Value `json:"args"`
 	Ask    string         `json:"ask"`
+
+	Outcome string `json:"outcome"`
+	Text    string `json:"text"`
 }
 
 // serve is a parent. do gets each line for the host and each question, and gives the line of the answer.
@@ -696,7 +811,9 @@ func (p *place) serve(args []string, do func(l hostLine) string) (code int, v la
 	end := make(chan string, 1)
 	go func() {
 		var text string
-		for out := bufio.NewScanner(r); out.Scan(); {
+		out := bufio.NewScanner(r)
+		out.Buffer(nil, 1<<20)
+		for out.Scan() {
 			text = out.Text()
 			var l hostLine
 			if err := json.Unmarshal([]byte(text), &l); err == nil && (l.Type == "host" || l.Type == "ask") {

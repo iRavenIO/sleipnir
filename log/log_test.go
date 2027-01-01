@@ -58,6 +58,9 @@ func allKinds() []Body {
 		&Withhold{Entries: []uint64{2, 9}},
 		&Compact{From: 2, To: 9, Summary: "s"},
 		&Compact{From: 2, To: 9, Summary: "s", Reset: true, Item: testItem},
+		&ToolEnd{Start: 8, Outcome: OutcomeOK, Text: "masked", Changed: ChangedReplaced},
+		&GoOn{Text: "Run the tests."},
+		&GoOn{NoAnswer: true},
 		&Model{Model: "large", Door: "openai_chat", Window: 200_000, Item: testItem, Tokens: 9, Ignored: true},
 		&Resume{Program: "0.0.1", Open: []uint64{3}},
 		&Resume{Program: "0.0.1", Open: []uint64{}, OlderCopy: &OlderCopy{Log: 9, Keeper: 1 << 60, Accepted: true}},
@@ -115,8 +118,8 @@ func TestEveryKindComesBackAsItWas(t *testing.T) {
 			t.Errorf("entry %d came back as %+v", i+1, e)
 		}
 	}
-	if len(seen) != 16 {
-		t.Errorf("%d kinds were tried, there are 16", len(seen))
+	if len(seen) != 17 {
+		t.Errorf("%d kinds were tried, there are 17", len(seen))
 	}
 }
 
@@ -285,6 +288,9 @@ func TestWriterRefusesWhatTheReaderWould(t *testing.T) {
 		"an unknown pin":                 &Retry{Reason: "x", Pin: "lost"},
 		"nothing withheld":               &Withhold{},
 		"an item and no reset":           &Compact{From: 2, To: 2, Summary: "s", Item: testItem},
+		"an unknown change":              &ToolEnd{Start: 1, Outcome: OutcomeOK, Changed: "other"},
+		"nothing to go on with":          &GoOn{},
+		"a text and no answer":           &GoOn{Text: "x", NoAnswer: true},
 		"a model without a name":         &Model{Door: "openai_chat"},
 		"a window under 0":               &Model{Model: "m", Window: -1},
 		"a range that is none":           &Compact{From: 2, To: 1, Summary: "s"},

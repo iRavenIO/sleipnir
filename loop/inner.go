@@ -96,7 +96,7 @@ func (r *Run) runOuter(ctx context.Context, t knownTool, seq uint64, start *log.
 			return err
 		}
 	}
-	if err := r.setText(ctx, end, result.Text); err != nil {
+	if err := r.afterTool(ctx, end, fmt.Sprintf("%s/%d", r.id, seq), t.Name(), args, result.Text); err != nil {
 		return err
 	}
 	_, err := r.append(ctx, end)

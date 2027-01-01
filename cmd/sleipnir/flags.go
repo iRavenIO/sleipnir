@@ -45,6 +45,7 @@ type settings struct {
 	answer        *log.Answer
 	change        *log.Model // the flags name another model than the run has
 	host          []host.Spec
+	points        []string // where the program that starts this one has a say
 }
 
 // firstDoor is the door of a new run if the flags name none.
@@ -58,7 +59,7 @@ func (l *list) Set(s string) error { *l = append(*l, s); return nil }
 
 func readFlags(args []string, errs io.Writer) (settings, error) {
 	var s settings
-	var taskFile, keyFile, policyFile, input, onAsk, answer, words, hostFile string
+	var taskFile, keyFile, policyFile, input, onAsk, answer, words, hostFile, points string
 	var system, read list
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	f.SetOutput(errs)
@@ -87,6 +88,7 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	f.StringVar(&answer, "answer", "", "<id>=yes or <id>=no: the answer to the question with which the program left")
 	f.StringVar(&words, "words", "", "a text for the model that goes with --answer")
 	f.StringVar(&hostFile, "host-tools", "", "a JSON file with tools of the program that starts this one. It needs --input json")
+	f.StringVar(&points, "host-points", "", "where the program that starts this one has a say: before_tool, after_tool, before_end, with commas between. It needs --input json")
 	f.BoolVar(&s.events, "events", false, "write each entry of the log to the output")
 	if err := f.Parse(args); err != nil {
 		return s, err
@@ -105,6 +107,8 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 		return s, errors.New("--answer needs --run, and --words needs --answer")
 	case hostFile != "" && !s.json:
 		return s, errors.New("--host-tools needs --input json, because the results come there")
+	case points != "" && !s.json:
+		return s, errors.New("--host-points needs --input json, because the answers come there")
 	case s.model == "" && s.run == "":
 		return s, errors.New("a new run needs --model")
 	case s.url == "" || s.root == "" || s.logs == "" || s.state == "":
@@ -115,6 +119,14 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 		return s, errors.New("--message is for a run that --run names")
 	case s.maxTokens < 1:
 		return s, errors.New("--max-tokens is at least 1")
+	}
+	if points != "" {
+		s.points = strings.Split(points, ",")
+	}
+	for _, name := range s.points {
+		if !slices.Contains([]string{beforeTool, afterTool, beforeEnd}, name) {
+			return s, fmt.Errorf("--host-points: there is no point %q", name)
+		}
 	}
 	if s.run != "" {
 		if err := log.CheckRunID(s.run); err != nil {

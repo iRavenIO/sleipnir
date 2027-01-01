@@ -26,6 +26,7 @@ const (
 	KindWithhold   Kind = "withhold"
 	KindCompact    Kind = "compact"
 	KindModel      Kind = "model"
+	KindGoOn       Kind = "go_on"
 	KindResume     Kind = "resume"
 	KindEnd        Kind = "end"
 )
@@ -67,6 +68,8 @@ func newBody(k Kind) (Body, error) {
 		return new(Compact), nil
 	case KindModel:
 		return new(Model), nil
+	case KindGoOn:
+		return new(GoOn), nil
 	case KindResume:
 		return new(Resume), nil
 	case KindEnd:
@@ -371,7 +374,17 @@ type ToolEnd struct {
 	Text    string   `json:"text"`
 	// Cut says that Text is only a part and where the whole result lies.
 	Cut *Cut `json:"cut,omitzero"`
+	// Changed says that Text is not what the tool gave, because the program that holds the run had a say in it.
+	Changed Changed `json:"changed,omitzero"`
 }
+
+// Changed says what became of the result of a tool.
+type Changed string
+
+const (
+	ChangedReplaced Changed = "replaced" // the program gave another text
+	ChangedWithheld Changed = "withheld" // the program gave no answer, so nobody reads the result
+)
 
 // Cut names the blob of a result that was too large for its entry, and the size of the blob in bytes. The first Head
 // bytes of ToolEnd.Text stand for the start of the result, the rest for its end. The text can be longer than the bytes
@@ -385,6 +398,9 @@ type Cut struct {
 func (*ToolEnd) Kind() Kind { return KindToolEnd }
 
 func (b *ToolEnd) check(seq uint64) error {
+	if err := oneOf("changed", b.Changed, "", ChangedReplaced, ChangedWithheld); err != nil {
+		return err
+	}
 	switch b.Outcome {
 	case OutcomeOK, OutcomeError, OutcomeInterrupted, OutcomeUnknown:
 		if b.For != nil {
@@ -612,6 +628,22 @@ func (b *Model) check(uint64) error {
 		return errors.New("window or tokens is under 0")
 	}
 	return first(need("model", b.Model), checkItem(b.Item))
+}
+
+// GoOn says that the model had finished, and that the program that holds the run wants more. Text is its message to the
+// model. NoAnswer says that the program was asked and gave no answer, and then the run ends.
+type GoOn struct {
+	Text     string `json:"text,omitzero"`
+	NoAnswer bool   `json:"no_answer,omitzero"`
+}
+
+func (*GoOn) Kind() Kind { return KindGoOn }
+
+func (b *GoOn) check(uint64) error {
+	if b.NoAnswer == (b.Text != "") {
+		return errors.New("it has a text, or there was no answer")
+	}
+	return nil
 }
 
 // Resume says that the run was taken up again. Open are the numbers of the entries that nothing had closed: calls of

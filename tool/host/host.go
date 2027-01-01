@@ -85,9 +85,9 @@ const (
 // Request is one question to the host.
 type Request struct {
 	Method Method         `json:"method"`
-	Call   string         `json:"call"` // the name of the call. The same name twice is the same step
-	Tool   string         `json:"tool"`
-	Args   jsontext.Value `json:"args"`
+	Call   string         `json:"call,omitzero"` // the name of the call. The same name twice is the same step
+	Tool   string         `json:"tool,omitzero"`
+	Args   jsontext.Value `json:"args,omitzero"`
 }
 
 // Outcome says what became of a call.
