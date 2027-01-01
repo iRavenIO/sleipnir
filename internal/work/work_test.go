@@ -18,6 +18,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/door/fake"
+	"github.com/iRavenIO/sleipnir/internal/cred"
 	"github.com/iRavenIO/sleipnir/internal/live"
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
@@ -42,10 +43,11 @@ type table struct {
 
 type row struct {
 	runs.Outcome
-	holder string
-	told   int64
-	untold string
-	seq    uint64
+	holder     string
+	told       int64
+	credential bool
+	untold     string
+	seq        uint64
 }
 
 func (t *table) fault() error {
@@ -140,6 +142,24 @@ func (t *table) Told(_ context.Context, id, holder string, seq uint64) error {
 			r.untold = ""
 		}
 	}
+	return t.fault()
+}
+
+func (t *table) Over(context.Context, int) (out []runs.Over, _ error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, r := range t.rows {
+		if r.State == runs.Ended && r.credential {
+			out = append(out, runs.Over{ID: id})
+		}
+	}
+	return out, t.fault()
+}
+
+func (t *table) DropCredential(_ context.Context, o runs.Over) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.rows[o.ID].credential = false
 	return t.fault()
 }
 
@@ -255,7 +275,9 @@ type world struct {
 	disks  map[string]*crashtest.Disk
 	tools  []tool.Tool
 	policy policy.Policy
-	away   bool // the object store
+	away   bool     // the object store
+	gone   []string // the runs whose credential was ended
+	noEnd  error    // why none can be ended
 	mu     sync.Mutex
 	copies sync.WaitGroup
 }
@@ -312,6 +334,12 @@ func (w *world) copy(most int, model door.Door) (stop func()) {
 				return nil, errAway
 			}
 			return store{w.disks[id].Open(0, false), w}, nil
+		},
+		EndCredential: func(_ context.Context, id string) error {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.gone = append(w.gone, id)
+			return w.noEnd
 		},
 		Equip: func(context.Context, string, *log.Start, log.Store) (loop.Config, error) {
 			return loop.Config{Door: model, Tools: w.tools, MaxTokens: 100, Policy: w.policy}, nil
@@ -807,4 +835,58 @@ func TestEventOfAnEnd_AfterACrash(t *testing.T) {
 		stop()
 		w.copies.Wait()
 	})
+}
+
+// A run that can call nothing any more waits, and holds no worker. It goes on when its user has sent something.
+func TestCredential_EndedRunWaits(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		w := newWorld(t)
+		id := w.create()
+		var calls int
+		stop := w.copy(10, doorFunc(func() (*door.Answer, error) {
+			if calls++; calls == 1 {
+				return nil, cred.ErrNone
+			}
+			return &door.Answer{Raw: []byte("{}"), Stop: log.StopDone, Blocks: []log.Block{{Type: log.BlockText, Text: "Done."}}}, nil
+		}))
+		defer stop()
+		time.Sleep(time.Hour)
+		w.is(id, runs.Waiting, runs.CauseCredential)
+		if calls != 1 {
+			t.Fatalf("the model was asked %d times", calls)
+		}
+		w.table.mu.Lock()
+		w.table.rows[id].State, w.table.rows[id].Due = runs.Queued, time.Time{} // as Tell does
+		w.table.mu.Unlock()
+		w.wakes.wake(id)
+		w.is(id, runs.Ended, loop.CauseDone)
+	})
+}
+
+// The credential of a run that has ended is ended once, and tried again while Heimdall is away.
+func TestCredential_EndedWithTheRun(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		w := newWorld(t)
+		id := w.create()
+		w.table.rows[id].credential, w.noEnd = true, cred.ErrAway
+		stop := w.copy(10, script(says()))
+		defer stop()
+		time.Sleep(lookEvery * 5 / 2)
+		w.is(id, runs.Ended, loop.CauseDone)
+		w.mu.Lock()
+		tried := len(w.gone)
+		w.noEnd = nil
+		w.mu.Unlock()
+		time.Sleep(10 * lookEvery)
+		synctest.Wait()
+		if tried < 2 || len(w.gone) != tried+1 || w.gone[0] != id {
+			t.Errorf("ended %v after %d tries", w.gone, tried)
+		}
+	})
+}
+
+type doorFunc func() (*door.Answer, error)
+
+func (f doorFunc) Call(context.Context, *door.Request, door.Options, func(door.Event)) (*door.Answer, error) {
+	return f()
 }

@@ -77,6 +77,9 @@ func (t *Table) Take(ctx context.Context, id, holder string) (got Taken, ok bool
 	return got, err == nil, err
 }
 
+// CauseCredential is why a run waits whose credential has ended. It goes on when its user sends something.
+const CauseCredential = "credential"
+
 // Outcome is how a holder leaves a run.
 type Outcome struct {
 	State, Cause string
@@ -115,7 +118,7 @@ func (t *Table) Settle(ctx context.Context, id, holder string, told int64, o Out
 }
 
 // Tell notes that something waits in the inbox of a run. A run that has ended goes back to the workers, and so does one
-// that waits for an answer if answered is set.
+// that waits for an answer if answered is set. Whatever comes, a run that waits for its credential goes on: see CauseCredential.
 func (t *Table) Tell(ctx context.Context, id string, answered bool) error {
 	waiting := Ended
 	if answered {
@@ -124,7 +127,8 @@ func (t *Table) Tell(ctx context.Context, id string, answered bool) error {
 	_, err := t.DB.Exec(ctx,
 		rq.Stmt{SQL: "UPDATE sleipnir_runs SET told = told + 1 WHERE tenant_id = ? AND id = ? AND phase = ?", Args: []any{t.Tenant, id, open}},
 		rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = '', due_at = 0, ended_at = 0, updated_at = ?" +
-			" WHERE tenant_id = ? AND id = ? AND phase = ? AND state IN (?, ?)", Args: []any{Queued, t.now(), t.Tenant, id, open, Ended, waiting}})
+			" WHERE tenant_id = ? AND id = ? AND phase = ? AND (state IN (?, ?) OR state = ? AND cause = ?)",
+			Args: []any{Queued, t.now(), t.Tenant, id, open, Ended, waiting, Waiting, CauseCredential}})
 	if err != nil {
 		return err
 	}

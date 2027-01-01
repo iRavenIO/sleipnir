@@ -16,7 +16,7 @@ var Migrations embed.FS
 const (
 	SettingModel      = "sleipnir.model.name"
 	SettingDoor       = "sleipnir.model.door"
-	SettingKey        = "sleipnir.model.key"
+	SettingKey        = "sleipnir.runs.key"
 	SettingWindow     = "sleipnir.model.window"
 	SettingServers    = "sleipnir.tools.servers"
 	SettingTurns      = "sleipnir.limits.turns"
@@ -35,7 +35,7 @@ func Settings() *settings.Set {
 		{Name: SettingModel, Type: "text", Default: "", WriteRole: "admin"},
 		{Name: SettingDoor, Type: "text", Default: "anthropic_messages", WriteRole: "admin",
 			Allowed: []string{"anthropic_messages", "openai_responses", "openai_chat"}},
-		// The key of the installation at Huginn. Only a worker uses it.
+		// The key of the service at Heimdall, with which it gets a credential for each run.
 		{Name: SettingKey, Type: "secret", WriteRole: "admin"},
 		// How many tokens the model can hold. With 0 a run is never made shorter.
 		number(SettingWindow, 0, 0, 10_000_000),

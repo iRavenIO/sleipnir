@@ -45,7 +45,8 @@ func init() {
 		{"run_ended", 409, "The run has ended. A message opens it again."},
 		{"ask_answered", 409, "This question has an answer already, or its time is over."},
 		{"tools_unavailable", 502, "A server of tools that the run names does not answer, or its tools cannot be used."},
-		{"not_ready", 503, "An administrator has to choose a model for the service first, and its window must be large enough."},
+		{"not_ready", 503, "An administrator has to choose a model for the service first, whose window is large enough, and give the service its key."},
+		{"credential_unavailable", 503, "The run could not get its credential. Try again later."},
 	} {
 		errs.Register(c.code, c.status, c.message)
 	}
@@ -77,8 +78,17 @@ type Service struct {
 	Stopping <-chan struct{}
 	Defaults func() Defaults
 	// Tools asks MCP servers for their tools.
-	Tools   func(ctx context.Context, servers map[string]string) ([]tool.Tool, error)
+	Tools func(ctx context.Context, servers map[string]string) ([]tool.Tool, error)
+	// Creds gives a run what it shows at the other products of Odin.
+	Creds   Credentials
 	Program string
+}
+
+// Credentials are those of the runs. *cred.Keeper is one.
+type Credentials interface {
+	Begin(ctx context.Context, run, token string) error
+	Living(ctx context.Context, run string) (bool, error)
+	End(ctx context.Context, run string) error
 }
 
 // Register adds the routes. A user holds every permission for the user's own runs. A key needs the permission as a scope,
@@ -186,6 +196,9 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	}
 	id, sealedKey, err := s.row(ctx, owner)
 	if err != nil {
+		return err
+	}
+	if err := s.credential(r, id); err != nil {
 		return err
 	}
 	c := loop.Create{Run: id, Model: def.Model, Door: def.Door, Window: def.Window, Task: in.Task, Limits: lower, Person: true}
@@ -339,6 +352,9 @@ func (s *Service) remove(w http.ResponseWriter, r *http.Request) error {
 
 // finishRemoval deletes the log and then the row, so that a row is left as long as anything else is.
 func (s *Service) finishRemoval(ctx context.Context, id string) error {
+	if living, err := s.Creds.Living(ctx, id); err == nil && living && s.Creds.End(ctx, id) != nil {
+		logx.Event(ctx, "run.credential_not_ended", logx.ErrorKind("heimdall")) // it ends by itself within the hour
+	}
 	if err := s.Logs.Remove(ctx, id); err != nil {
 		return err
 	}
