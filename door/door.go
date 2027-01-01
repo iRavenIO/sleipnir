@@ -1,8 +1,10 @@
 package door
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,6 +28,9 @@ type Options struct {
 	MaxTokens int
 	// Header goes with the call as it is. The headers of the door itself win over it.
 	Header http.Header
+	// Ceiling is the most that the whole run may cost, in credits of the gateway of Odin. With one, an answer that does not
+	// say that this ceiling holds is not read, and the call gives ErrNoCeiling.
+	Ceiling int64
 }
 
 // Event is a piece of an answer that is still coming. It is for people who watch, and nothing is decided on it.
@@ -66,6 +71,8 @@ var (
 	ErrAnswer = errors.New("door: the answer cannot be read")
 	// ErrTooLong says that an answer is over MaxBody or MaxBlocks.
 	ErrTooLong = errors.New("door: the answer is too long")
+	// ErrNoCeiling says that the gateway does not hold the run to its ceiling.
+	ErrNoCeiling = errors.New("door: nothing holds the run to its ceiling")
 	// ErrBound says that the provider refused thinking because something before it has changed. The same request gets
 	// the same refusal. One without the older thinking does not.
 	ErrBound = errors.New("door: the thinking is bound to another conversation")
@@ -91,6 +98,25 @@ type Error struct {
 	CallID     string
 
 	bound bool
+}
+
+// detail gives a text out of the details, or nothing.
+func (e *Error) detail(name string) string {
+	var all map[string]any
+	if json.Unmarshal(e.Details, &all) != nil {
+		return ""
+	}
+	text, _ := all[name].(string)
+	return text
+}
+
+// Ceiling says whose spending limit was reached, such as run or user. It is empty if the gateway has refused for another
+// reason.
+func (e *Error) Ceiling() string {
+	if e.Code != "ceiling_reached" {
+		return ""
+	}
+	return cmp.Or(e.detail("subject_kind"), "unknown")
 }
 
 func (e *Error) Error() string {

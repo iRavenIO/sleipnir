@@ -267,7 +267,7 @@ func (p *program) defaults() service.Defaults {
 	number := func(name string) int { return int(p.settings.Int(name)) }
 	return service.Defaults{
 		Model: p.settings.Text(root.SettingModel), Door: p.settings.Text(root.SettingDoor), Window: number(root.SettingWindow),
-		Servers: p.settings.Map(root.SettingServers), Products: p.settings.Map(root.SettingOrigins),
+		Servers: p.settings.Map(root.SettingServers), Products: p.settings.Map(root.SettingOrigins), Policy: p.settings.Text(root.SettingPolicy),
 		Limits: log.Limits{Turns: number(root.SettingTurns), Minutes: number(root.SettingMinutes),
 			ModelCalls: number(root.SettingModelCalls)},
 	}

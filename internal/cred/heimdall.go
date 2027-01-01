@@ -15,7 +15,8 @@ import (
 )
 
 var (
-	// ErrNone says that the run has no credential that is good. It gets one when its user sends something.
+	// ErrNone says that the run has no credential that is good. It gets one when its user sends something, and a run of a client when
+	// the service has its key.
 	ErrNone = errors.New("the run has no credential")
 	// ErrNoKey says that no administrator has given the service its key.
 	ErrNoKey = errors.New("the service has no key for its runs")

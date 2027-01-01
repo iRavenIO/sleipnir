@@ -174,7 +174,8 @@ func (w *world) values(t *testing.T) map[string]any {
 	value := func(v any) map[string]any { return map[string]any{"value": v, "version": 1} }
 	out := map[string]any{objectStore + "path_style": value(true), "sleipnir.model.name": value("a-model"), "sleipnir.model.door": value("openai_chat"),
 		"sleipnir.tools.servers": value(map[string]string{"closed": "http://127.0.0.1:1/mcp", "hands": w.toolsAt}), "sleipnir.limits.turns": value(20),
-		"sleipnir.origin.clients": value(map[string]string{scheduler: "dagr", hooks: "hooks"})}
+		"sleipnir.origin.clients": value(map[string]string{scheduler: "dagr", hooks: "hooks"}),
+		"sleipnir.policy.default": value(rules)}
 	for name, from := range map[string]string{"endpoint": "ENDPOINT", "region": "REGION", "bucket": "BUCKET", "access_key": "ACCESS_KEY"} {
 		out[objectStore+name] = value(w.stack.Var("DEV_OBJECT_STORE_" + from))
 	}

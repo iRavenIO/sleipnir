@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/logx"
 
 	"github.com/iRavenIO/sleipnir/internal/cred"
+	"github.com/iRavenIO/sleipnir/policy"
 )
 
 // credential gives a run a new credential from the token of this request. So a run can work for a while after its user has
@@ -30,6 +32,24 @@ func (s *Service) credential(r *http.Request, run string) error {
 		return nil
 	}
 	return err
+}
+
+// forClients gives the policy of the runs of clients, if the service can serve such a run at all.
+func (s *Service) forClients(ctx context.Context, def Defaults) (string, error) {
+	if def.Policy == "" {
+		return "", errs.New("policy_required")
+	}
+	if _, err := policy.Read([]byte(def.Policy)); err != nil {
+		logx.Event(ctx, "policy.not_read", logx.ErrorKind("settings"))
+		return "", errs.New("policy_required")
+	}
+	switch err := s.Creds.Ready(ctx); {
+	case errors.Is(err, cred.ErrNoKey):
+		return "", errs.New("not_ready")
+	case err != nil:
+		return "", errs.New("credential_unavailable")
+	}
+	return def.Policy, nil
 }
 
 // refusal says to the caller why there is no credential.

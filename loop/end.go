@@ -14,6 +14,8 @@ const (
 	CauseModelCalls       = "model_calls"
 	CauseLoop             = "loop"
 	CauseCeiling          = "ceiling"
+	CauseCeilingShared    = "ceiling_shared"
+	CauseNoCeiling        = "no_ceiling"
 	CausePerson           = "person"
 	CausePlace            = "place"
 	CauseModelUnavailable = "model_unavailable"
@@ -32,7 +34,9 @@ var ends = map[string]log.End{
 	CauseMinutes:          {Result: log.ResultStopped, Sentence: "The run has used all of its running time."},
 	CauseModelCalls:       {Result: log.ResultStopped, Sentence: "The run has used all of its model calls."},
 	CauseLoop:             {Result: log.ResultStopped, Sentence: "The model made the same call five times in a row. Send a message to go on."},
-	CauseCeiling:          {Result: log.ResultStopped, Sentence: "A spending limit was reached."},
+	CauseCeiling:          {Result: log.ResultStopped, Sentence: "The spending limit of the run was reached."},
+	CauseCeilingShared:    {Result: log.ResultStopped, Sentence: "A spending limit that the run shares with others was reached. Send a message to go on."},
+	CauseNoCeiling:        {Result: log.ResultFailed, Sentence: "Nothing holds the run to its spending limit, so no model is asked for it."},
 	CausePerson:           {Result: log.ResultStopped, Sentence: "A person stopped the run."},
 	CausePlace:            {Result: log.ResultStopped, Sentence: "The place where the run lives stopped it."},
 	CauseModelUnavailable: {Result: log.ResultFailed, Sentence: "The model could not be reached. Send a message to try again."},

@@ -20,6 +20,7 @@ import (
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop"
+	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
 )
 
@@ -42,6 +43,7 @@ func init() {
 		{"policy_unsupported", 400, "This version takes no policy. Every call of a tool is a question to the person."},
 		{"run_active", 409, "The run is at work. Stop it first."},
 		{"run_ended", 409, "The run has ended. A message opens it again."},
+		{"policy_required", 409, "No setting holds a policy for the runs of clients."},
 		{"origin_closed", 409, "No run can begin for this origin any more."},
 		{"origin_too_old", 409, "This origin is older than eight days."},
 		{"origin_too_early", 409, "The time in the id of this origin is ahead of the clock."},
@@ -63,6 +65,8 @@ type Defaults struct {
 	Servers map[string]string
 	// Products are the short names of the programs that may name an origin, by the clients of their keys.
 	Products map[string]string
+	// Policy is the document that holds for every run of a client, as JSON.
+	Policy string
 	// Limits are the most that a run can have.
 	Limits log.Limits
 }
@@ -92,6 +96,8 @@ type Service struct {
 // Credentials are those of the runs. *cred.Keeper is one.
 type Credentials interface {
 	Begin(ctx context.Context, run, token string) error
+	// Ready gives cred.ErrNoKey while the service has no key at Heimdall.
+	Ready(ctx context.Context) error
 	Living(ctx context.Context, run string) (bool, error)
 	End(ctx context.Context, run string) error
 }
@@ -223,20 +229,26 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	if in.Instructions != "" {
 		c.System = []string{in.Instructions}
 	}
+	want := asked{Create: c, Servers: servers}
+	if owner.client {
+		if want.Policy, err = s.forClients(ctx, def); err != nil {
+			return err
+		}
+	}
 	if in.Origin != nil {
-		return s.createFor(w, r, owner, from, in.Ceiling, asked{c, servers})
+		return s.createFor(w, r, owner, from, in.Ceiling, want)
 	}
 	id, sealedKey, err := s.row(ctx, owner, in.Ceiling)
 	if err != nil {
 		return err
 	}
-	c.Run = id
+	want.Create.Run = id
 	if !owner.client {
 		if err := s.credential(r, id); err != nil {
 			return err
 		}
 	}
-	if err := s.begin(ctx, c, sealedKey, servers); err != nil {
+	if err := s.begin(ctx, want, sealedKey); err != nil {
 		return err
 	}
 	if err := s.Table.Open(ctx, id); err != nil {
@@ -273,7 +285,8 @@ func (s *Service) row(ctx context.Context, owner owner, ceiling int64) (id, seal
 }
 
 // begin writes the beginning of the log, unless an earlier try has done so.
-func (s *Service) begin(ctx context.Context, c loop.Create, sealedKey string, servers map[string]string) error {
+func (s *Service) begin(ctx context.Context, want asked, sealedKey string) error {
+	c := want.Create
 	store, err := s.Logs.Open(ctx, c.Run, sealedKey)
 	if err != nil {
 		return err
@@ -282,13 +295,24 @@ func (s *Service) begin(ctx context.Context, c loop.Create, sealedKey string, se
 	if err != nil || len(entries) > 0 {
 		return err
 	}
-	tools, err := s.Tools(ctx, servers)
+	tools, err := s.Tools(ctx, want.Servers)
 	if err != nil {
 		// The error can hold text of the server.
 		logx.Event(ctx, "run.tools_not_read", logx.ErrorKind("server"))
 		return errs.New("tools_unavailable")
 	}
-	_, err = loop.Start(ctx, loop.Config{Store: store, Keeper: &log.MemoryKeeper{}, Door: noDoor{}, Tools: tools, MaxTokens: 1,
+	var rules policy.Policy
+	if want.Policy != "" {
+		if rules, err = policy.Read([]byte(want.Policy)); err != nil {
+			return err
+		}
+		sum, err := store.PutBlob(ctx, []byte(want.Policy))
+		if err != nil {
+			return err
+		}
+		c.Policies = []string{sum}
+	}
+	_, err = loop.Start(ctx, loop.Config{Policy: rules, Store: store, Keeper: &log.MemoryKeeper{}, Door: noDoor{}, Tools: tools, MaxTokens: 1,
 		Program: s.Program}, c)
 	if errors.Is(err, log.ErrConflict) {
 		return nil // another try of the same request was faster

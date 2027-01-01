@@ -64,6 +64,16 @@ func (k *Keeper) keep(ctx context.Context, run string, c Credential) error {
 	return k.Table.SetCredential(ctx, run, sealed, c.Ends)
 }
 
+// Ready gives ErrNoKey while the service has no key at Heimdall. Runs of clients use that key itself.
+func (k *Keeper) Ready(ctx context.Context) error {
+	key, err := k.Heimdall.Key(ctx)
+	defer clear(key)
+	if err == nil && len(key) == 0 {
+		err = ErrNoKey
+	}
+	return err
+}
+
 // Living tells whether a run has a credential that is good for a while.
 func (k *Keeper) Living(ctx context.Context, run string) (bool, error) {
 	_, ends, err := k.Table.Credential(ctx, run)
@@ -81,6 +91,10 @@ type Pass struct {
 	Now func() (trace, span string)
 	// Tags are those of the create.
 	Tags map[string]string
+	// Client is set for a run of the client of a key. Such a run has no user, so it calls with the key of the service.
+	Client string
+	// Ceiling is the most that a run of a client may cost.
+	Ceiling int64
 
 	mu   sync.Mutex
 	held Credential
@@ -91,6 +105,14 @@ func (k *Keeper) Pass(run string) *Pass { return &Pass{k: k, run: run} }
 
 // Token gives a token that is good now, and renews it in time. ErrNone says that only the user can help.
 func (p *Pass) Token(ctx context.Context) (string, error) {
+	if p.Client != "" {
+		key, err := p.k.Heimdall.Key(ctx)
+		defer clear(key)
+		if err == nil && len(key) == 0 {
+			err = ErrNone
+		}
+		return string(key), err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if time.Until(p.held.Ends) > renewIn {
@@ -146,6 +168,9 @@ func (p *Pass) header() http.Header {
 	h := http.Header{}
 	h.Set("odin-tag-run", p.run)
 	h.Set("odin-session-id", p.run)
+	if p.Client != "" {
+		h.Set("odin-tag-client", p.Client)
+	}
 	for name, value := range p.Tags {
 		h.Set("odin-tag-"+name, value)
 	}
@@ -178,9 +203,9 @@ func (d *passed) Call(ctx context.Context, req *door.Request, opt door.Options, 
 	for name, values := range d.pass.header() {
 		all[name] = values
 	}
-	opt.Header = all
+	opt.Header, opt.Ceiling = all, d.pass.Ceiling
 	a, err := d.with(token).Call(ctx, req, opt, emit)
-	// It was ended before its time: the user is suspended, or somebody ended the run at Heimdall.
+	// It was ended before its time: the user is suspended, or somebody ended the run at Heimdall, or the key of the service.
 	if refused := (*door.Error)(nil); errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
 		return nil, ErrNone
 	}

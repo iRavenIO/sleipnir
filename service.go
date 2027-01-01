@@ -24,6 +24,7 @@ const (
 	SettingModelCalls = "sleipnir.limits.model_calls"
 	SettingMaxRuns    = "sleipnir.work.max_runs"
 	SettingOrigins    = "sleipnir.origin.clients"
+	SettingPolicy     = "sleipnir.policy.default"
 )
 
 // Settings declares the settings of the service.
@@ -44,6 +45,8 @@ func Settings() *settings.Set {
 		{Name: SettingServers, Type: "map", Default: map[string]string{}, WriteRole: "admin"},
 		// The programs that may name the origin of a run: the id of the client of each key, with a short name for the program.
 		{Name: SettingOrigins, Type: "map", Default: map[string]string{}, WriteRole: "admin"},
+		// The policy of every run of a client, as JSON. Without one no client can start a run.
+		{Name: SettingPolicy, Type: "text", Default: "", WriteRole: "admin"},
 		// The most that a run can have. A create can ask for less.
 		number(SettingTurns, 50, 1, 50),
 		number(SettingMinutes, 30, 1, 30),

@@ -76,9 +76,9 @@ type Worker struct {
 	Max func() int
 	// Equip gives the door, the tools and the policy of a run from the first entry of its log. The worker fills in the
 	// rest.
-	Equip func(ctx context.Context, user string, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error)
+	Equip func(ctx context.Context, got runs.Taken, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error)
 	// Trace sends the spans of a run until ctx ends. Without it they go nowhere.
-	Trace func(ctx context.Context, run string, spans *trace.Run)
+	Trace func(ctx context.Context, run string, got runs.Taken, spans *trace.Run)
 	// EndCredential ends what a run shows at the other products of Odin.
 	EndCredential func(ctx context.Context, run string) error
 	// Program is the version that a log names.
@@ -279,11 +279,11 @@ func (w *Worker) hold(ctx context.Context, id string, h *hold, got runs.Taken) {
 		}
 	})
 
-	events := newOutbox(id, got.User, got.Seq)
+	events := newOutbox(id, got.Kind, got.User, got.Seq)
 	w.work.Go(func() { w.keepSending(held, events) })
 	spans := trace.New(id)
 	if w.Trace != nil {
-		w.work.Go(func() { w.Trace(held, id, spans) })
+		w.work.Go(func() { w.Trace(held, id, got, spans) })
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveIn)
@@ -366,7 +366,7 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, e
 	if !ok {
 		return out, fmt.Errorf("%w: it does not begin with start", loop.ErrLog)
 	}
-	cfg, err := w.Equip(ctx, got.User, start, store, spans)
+	cfg, err := w.Equip(ctx, got, start, store, spans)
 	if err != nil {
 		return out, err
 	}
@@ -397,7 +397,7 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, e
 		return out, nil
 	case errors.Is(err, cred.ErrNone):
 		spans.Rest()
-		return noCredential(out), nil
+		return noCredential(out, got.Kind), nil
 	case err != nil:
 		return out, err
 	}

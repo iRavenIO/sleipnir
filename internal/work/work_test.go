@@ -342,7 +342,7 @@ func (w *world) copy(most int, model door.Door) (stop func()) {
 			w.gone = append(w.gone, id)
 			return w.noEnd
 		},
-		Equip: func(context.Context, string, *log.Start, log.Store, *trace.Run) (loop.Config, error) {
+		Equip: func(context.Context, runs.Taken, *log.Start, log.Store, *trace.Run) (loop.Config, error) {
 			return loop.Config{Door: model, Tools: w.tools, MaxTokens: 100, Policy: w.policy}, nil
 		}}
 	w.copies.Go(func() { worker.Run(ctx) })

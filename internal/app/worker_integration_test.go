@@ -71,8 +71,8 @@ func TestMain(m *testing.M) {
 			}
 			w := p.newWorker()
 			equip := w.Equip
-			w.Equip = func(ctx context.Context, user string, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error) {
-				cfg, err := equip(ctx, user, start, store, spans)
+			w.Equip = func(ctx context.Context, got runs.Taken, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error) {
+				cfg, err := equip(ctx, got, start, store, spans)
 				cfg.Tools, cfg.Policy.Tools = testTools(dir), policy.Tools{Allow: []string{"send", "look"}}
 				return cfg, err
 			}
@@ -189,6 +189,25 @@ func (s *scene) create(t *testing.T) string {
 		loop.Create{Run: id, Model: "m", Door: "openai_chat", Task: "Go.", Person: true}))(t)
 	must(t, s.table.Open(ctx, id))
 	return id
+}
+
+// rules is the policy of the runs of clients.
+const rules = `{"agent":{"model":{"allow":["m","another-model"]},"tools":{"allow":["send"]}}}`
+
+// createForClient is create for a client, whose run has an origin.
+func (s *scene) createForClient(t *testing.T) (id, origin string) {
+	t.Helper()
+	ctx := t.Context()
+	id, origin, s.user = log.NewRunID(), ids.New("evd"), ids.New("kcl")
+	key := got(s.logs.NewKey(ctx, id))(t)
+	must(t, s.table.MakeForOrigin(ctx, id, s.user, key, 25, runs.Origin{Product: "hooks", ID: origin}))
+	store := got(s.logs.Open(ctx, id, key))(t)
+	sum := got(store.PutBlob(ctx, []byte(rules)))(t)
+	got(loop.Start(ctx, loop.Config{Store: store, Keeper: &log.MemoryKeeper{}, Door: nobody{}, Tools: testTools(s.dir), MaxTokens: 1, Program: "test"},
+		loop.Create{Run: id, Model: "m", Door: "openai_chat", Task: marker, Origin: &log.Origin{ID: origin}, Tags: map[string]string{"hook": "hok_1"},
+			Policies: []string{sum}}))(t)
+	must(t, s.table.Open(ctx, id))
+	return id, origin
 }
 
 // worker starts a worker and gives its process.
@@ -438,6 +457,78 @@ func TestWorkers(t *testing.T) {
 				if status, _ := read(t, base, other, "/runs/"+id+path); status != http.StatusNotFound {
 					t.Errorf("%s of another user: %d", path, status)
 				}
+			}
+		})
+
+		// The run of a client calls with the key of the service, and nothing of it happens without its ceiling.
+		side("the run of a client", func(t *testing.T) {
+			nc := got(nats.Connect(w.stack.Var("ODIN_QUEUE_URL")))(t)
+			t.Cleanup(nc.Close)
+			ended := got(nc.SubscribeSync("odin.sleipnir.run.ended"))(t)
+			must(t, nc.Flush())
+			holds := func(step standin.Step) standin.Step { step.Ceiling = 25; return step }
+			full := func(kind string) standin.Step {
+				return standin.Step{Status: http.StatusTooManyRequests, Code: "ceiling_reached", Details: map[string]any{"subject_kind": kind}}
+			}
+			for name, c := range map[string]struct {
+				cause, state string
+				sent, asked  int // how often the tool ran, and how many calls of the model there were
+				steps        []standin.Step
+			}{
+				"its ceiling holds":             {loop.CauseDone, "done", 1, 2, []standin.Step{holds(calls("send")), holds(says())}},
+				"its ceiling is reached":        {loop.CauseCeiling, "stopped", 1, 2, []standin.Step{holds(calls("send")), full("run")}},
+				"that of a team is reached":     {loop.CauseCeilingShared, "stopped", 1, 2, []standin.Step{holds(calls("send")), full("team")}},
+				"nobody knows of its ceiling":   {loop.CauseNoCeiling, "failed", 0, 1, []standin.Step{calls("send")}},
+				"its ceiling is dropped later":  {loop.CauseNoCeiling, "failed", 1, 2, []standin.Step{holds(calls("send")), calls("send")}},
+				"its key may not set a ceiling": {loop.CauseNoCeiling, "failed", 0, 1, []standin.Step{{Status: http.StatusForbidden, Code: "forbidden", Details: map[string]any{"permission": "huginn.ceiling.run"}}}},
+			} {
+				s := w.scene(t, c.steps...)
+				id, origin := s.createForClient(t)
+				s.worker(t)
+				s.until(t, 20*time.Second, name, func() bool { return got(s.table.GetOfClient(t.Context(), id))(t).State == runs.Ended })
+				if r := got(s.table.GetOfClient(t.Context(), id))(t); r.Cause != c.cause || s.runs("send") != c.sent {
+					t.Errorf("%s: it ends with %s after %d calls of the tool", name, r.Cause, s.runs("send"))
+				}
+				sent := s.model.Requests()
+				if len(sent) != c.asked {
+					t.Errorf("%s: %d calls of the model", name, len(sent))
+				}
+				for _, r := range sent {
+					if h := r.Header; h.Get("Authorization") != "Bearer "+runsKey || h.Get("odin-run-ceiling") != "25" || h.Get("odin-tag-run") != id ||
+						h.Get("odin-tag-client") != s.user || h.Get("odin-tag-hook") != "hok_1" {
+						t.Errorf("%s: a call of the model without what belongs to it", name)
+					}
+				}
+				if made, _ := w.heimdall.of(id); len(made) != 0 {
+					t.Errorf("%s: Heimdall was asked for a credential", name)
+				}
+				told := 0
+				for m, err := ended.NextMsg(10 * time.Second); err == nil; m, err = ended.NextMsg(300 * time.Millisecond) {
+					var data map[string]any
+					must(t, json.Unmarshal(m.Data, &data))
+					if inner, ok := data["data"].(map[string]any); ok {
+						data = inner
+					}
+					if data["run"] != id {
+						continue
+					}
+					told++
+					if data["owner_kind"] != "client" || data["owner_id"] != s.user || data["cause"] != c.cause || data["origin_id"] != origin || data["state"] != c.state {
+						t.Errorf("%s: the event %v", name, data)
+					}
+				}
+				if told != 1 {
+					t.Errorf("%s: %d events of the end", name, told)
+				}
+				store := got(s.logs.Open(t.Context(), id, got(s.table.Key(t.Context(), id, s.user))(t)))(t)
+				for _, e := range got(store.Read(t.Context(), 1))(t) {
+					if line := string(got(json.Marshal(e))(t)); strings.Contains(line, runsKey) {
+						t.Errorf("%s: an entry holds the key", name)
+					}
+				}
+			}
+			if out := w.out.String(); strings.Contains(out, marker) || strings.Contains(out, runsKey) {
+				t.Error("a log line holds the task or the key")
 			}
 		})
 

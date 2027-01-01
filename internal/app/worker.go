@@ -14,6 +14,7 @@ import (
 	"github.com/iRavenIO/sleipnir/door"
 	service "github.com/iRavenIO/sleipnir/internal/api"
 	"github.com/iRavenIO/sleipnir/internal/cred"
+	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/internal/trace"
 	"github.com/iRavenIO/sleipnir/internal/work"
 	"github.com/iRavenIO/sleipnir/log"
@@ -41,16 +42,39 @@ func (p *program) newWorker() *work.Worker {
 		Max:   func() int { return int(p.settings.Int(root.SettingMaxRuns)) },
 		Equip: p.equip, EndCredential: p.credentials().End,
 		Program: version.Release,
-		Trace: func(ctx context.Context, run string, spans *trace.Run) {
-			p.saga.Keep(ctx, spans, p.credentials().Pass(run).Token)
+		Trace: func(ctx context.Context, run string, got runs.Taken, spans *trace.Run) {
+			p.saga.Keep(ctx, spans, p.pass(run, got).Token)
 		},
 	}
 }
 
-// equip gives a run what its log names: its model at Huginn and its MCP servers. Without a policy each call of a tool is a
-// question to the person.
-func (p *program) equip(ctx context.Context, _ string, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error) {
-	pass := p.credentials().Pass(start.Run)
+func (p *program) pass(run string, got runs.Taken) *cred.Pass {
+	pass := p.credentials().Pass(run)
+	if got.Kind == runs.OwnerClient {
+		pass.Client, pass.Ceiling = got.User, got.Ceiling
+	}
+	return pass
+}
+
+// policyOf gives the policy of a run. That of a client's run stands in its log, as the settings had it when the run was
+// made. A run of a user has none yet: each call of a tool is a question to the user.
+func policyOf(ctx context.Context, got runs.Taken, start *log.Start, store log.Store) (policy.Policy, error) {
+	if got.Kind != runs.OwnerClient {
+		return policy.Policy{Model: policy.Model{Allow: []string{start.Model}}, MCP: policy.MCP{Allow: serversOf(start)}}, nil
+	}
+	if len(start.Policies) != 1 {
+		return policy.Policy{}, fmt.Errorf("the run of a client has %d policies", len(start.Policies))
+	}
+	text, err := store.GetBlob(ctx, start.Policies[0], 0, -1)
+	if err != nil {
+		return policy.Policy{}, err
+	}
+	return policy.Read(text)
+}
+
+// equip gives a run what its log names: its model at Huginn, its MCP servers and its policy.
+func (p *program) equip(ctx context.Context, got runs.Taken, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error) {
+	pass := p.pass(start.Run, got)
 	pass.Now, pass.Tags = spans.Now, start.Tags
 	doors := doorsAt(p.baseURL+"/huginn", pass)
 	model, err := doors(start.Door)
@@ -65,12 +89,17 @@ func (p *program) equip(ctx context.Context, _ string, start *log.Start, store l
 		}
 		servers = append(servers, mcp.Server{Name: name, URL: known[name]})
 	}
-	tools, err := mcp.Restore(ctx, start, store, servers, options(ctx))
+	rules, err := policyOf(ctx, got, start, store)
 	if err != nil {
 		return loop.Config{}, err
 	}
-	return loop.Config{Door: model, Doors: doors, Tools: tools, MaxTokens: maxTokens,
-		Policy: policy.Policy{Model: policy.Model{Allow: []string{start.Model}}, MCP: policy.MCP{Allow: serversOf(start)}}}, nil
+	with := options(ctx)
+	with.Reads = rules.Reads
+	tools, err := mcp.Restore(ctx, start, store, servers, with)
+	if err != nil {
+		return loop.Config{}, err
+	}
+	return loop.Config{Door: model, Doors: doors, Tools: tools, MaxTokens: maxTokens, Policy: rules}, nil
 }
 
 func (p *program) credentials() *cred.Keeper {
