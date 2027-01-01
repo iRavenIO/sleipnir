@@ -25,7 +25,10 @@ type Config struct {
 	// Keeper is told that a call begins that must not run twice.
 	Keeper log.HeadKeeper
 	Door   door.Door
-	Tools  []tool.Tool
+	// Doors gives a door by its name, for a run that changes to a model at another door. Without it every model has to
+	// be at Door.
+	Doors func(name string) (door.Door, error)
+	Tools []tool.Tool
 	// Policy says what the run may do. Its zero value allows no model, and no tool without a question.
 	Policy policy.Policy
 	// Asker is told of each question to the person. It may be nil.
@@ -73,13 +76,13 @@ type Create struct {
 type Run struct {
 	cfg    Config
 	id     string
-	model  string
+	now    log.Model // the model that the run asks now
+	door   door.Door
 	person bool
 	left   atomic.Bool // the person has gone
 	doubts bool        // the log is not trusted
 	upTo   uint64      // how much of the log is not trusted
 	limits log.Limits
-	window int
 	list   []tool.Tool // the built-in tools, then those of the caller
 	look   chan struct{}
 	wake   chan struct{}   // like look, for a run that waits for an answer
@@ -109,7 +112,7 @@ type knownTool struct {
 // toolName is what each provider takes as the name of a tool.
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-func newRun(cfg Config, id, model string) (*Run, error) {
+func newRun(cfg Config, id string) (*Run, error) {
 	if cfg.Store == nil || cfg.Keeper == nil || cfg.Door == nil || cfg.MaxTokens < 1 {
 		return nil, errors.New("loop: a run needs a store, a keeper, a door and the most tokens of an answer")
 	}
@@ -119,7 +122,7 @@ func newRun(cfg Config, id, model string) (*Run, error) {
 	if cfg.Report == nil {
 		cfg.Report = func(string) {}
 	}
-	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, unreadable: map[string]bool{}, look: make(chan struct{}, 1), wake: make(chan struct{}, 1), told: map[string]bool{}, items: map[string]bool{}, read: cfg.Now().Round(0)}
+	r := &Run{cfg: cfg, id: id, door: cfg.Door, tools: map[string]knownTool{}, unreadable: map[string]bool{}, look: make(chan struct{}, 1), wake: make(chan struct{}, 1), told: map[string]bool{}, items: map[string]bool{}, read: cfg.Now().Round(0)}
 	r.list = append([]tool.Tool{tool.ReadResult{Get: r.readRef}, tool.Ask{Answer: r.contentAnswer}}, cfg.Tools...)
 	for _, t := range r.list {
 		name, effect := t.Name(), t.Effect()
@@ -148,7 +151,7 @@ func Definition(t tool.Tool) ([]byte, error) {
 
 // Start begins a new run. The task waits in the inbox before the log begins, so no crash can leave a run without it.
 func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
-	r, err := newRun(cfg, c.Run, c.Model)
+	r, err := newRun(cfg, c.Run)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +231,7 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 			return nil, err
 		}
 	}
-	r.person, r.limits, r.window = c.Person, c.Limits, c.Window
+	r.person, r.limits, r.now = c.Person, c.Limits, Current(r.entries)
 	return r, nil
 }
 
@@ -285,6 +288,8 @@ func (r *Run) remember(e log.Entry) {
 	case *log.Signal:
 		r.items[body.Item] = true
 	case *log.Compact:
+		r.items[body.Item] = true
+	case *log.Model:
 		r.items[body.Item] = true
 	}
 }

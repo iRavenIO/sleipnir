@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -86,7 +87,7 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = store.Close() }()
-	model, err := s.newDoor()
+	model, err := s.newDoor(s.door)
 	if err != nil {
 		return 0, wrong{err}
 	}
@@ -98,7 +99,7 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 	shown := &shownStore{Store: store, show: out}
 	d.store = shown
 	cfg := loop.Config{
-		Store: shown, Keeper: keeper, Door: model, Tools: append(root.Tools(), host.Tools(s.host, caller.ask)...), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
+		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: append(root.Tools(), host.Tools(s.host, caller.ask)...), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
 		Asker: func(ask log.Ask, until time.Time) {
 			d.ask(ask, until)
 			out.ask(ask, until)
@@ -130,6 +131,11 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 	}
 	if s.answer != nil {
 		if err := d.put(s.answer); err != nil {
+			return 0, err
+		}
+	}
+	if s.change != nil {
+		if err := d.put(s.change); err != nil {
 			return 0, err
 		}
 	}
@@ -216,14 +222,19 @@ func (s *settings) fits(entries []log.Entry) error {
 		if strings.TrimSpace(s.task) == "" {
 			return wrong{errors.New("this run has not begun, so it needs a task")}
 		}
+		if s.model == "" {
+			return wrong{errors.New("this run has not begun, so it needs --model")}
+		}
+		s.door = cmp.Or(s.door, firstDoor)
+		s.allowOwn()
 		return nil
 	}
 	start, ok := entries[0].Body.(*log.Start)
 	if !ok {
 		return loop.ErrLog
 	}
-	if start.Model != s.model || start.Door != s.door {
-		return wrong{fmt.Errorf("this run has the model %q at the door %s. It keeps them", start.Model, start.Door)}
+	if err := s.fitsModel(loop.Current(entries)); err != nil {
+		return err
 	}
 	if err := s.fitsHost(start); err != nil {
 		return err
@@ -240,6 +251,29 @@ func (s *settings) fits(entries []log.Entry) error {
 		return wrong{fmt.Errorf("there is no file %s, so nobody can say whether this log is an older copy. If it is one, or the file is lost, add --restored", filepath.Clean(s.state))}
 	}
 	return nil
+}
+
+// fitsModel fills in what the flags do not say about the model. If they say something else than what the run has now, it
+// is to change.
+func (s *settings) fitsModel(now log.Model) error {
+	next := log.Model{Model: cmp.Or(s.model, now.Model), Door: cmp.Or(s.door, now.Door), Window: cmp.Or(s.window, now.Window)}
+	s.model, s.door, s.window = next.Model, next.Door, next.Window
+	s.allowOwn()
+	if next == now {
+		return nil
+	}
+	if !s.policy.MayUse(s.model) {
+		return wrong{fmt.Errorf("the policy does not allow the model %q", s.model)}
+	}
+	s.change = &next
+	return nil
+}
+
+// allowOwn allows the model of the flags if the policy names none. Whoever gives the flags gives the policy too.
+func (s *settings) allowOwn() {
+	if s.policy.Model.Allow == nil {
+		s.policy.Model.Allow = []string{s.model}
+	}
 }
 
 // fitsHost checks that the tools of the host are those with which the run began. The model has read their descriptions.

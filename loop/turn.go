@@ -127,7 +127,7 @@ func (r *Run) steps(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if r.window > 0 && tokens(req, r.entries) > r.room() {
+		if r.now.Window > 0 && tokens(req, r.entries) > r.room() {
 			if err := r.compact(ctx); err != nil {
 				return err
 			}
@@ -184,6 +184,7 @@ func (r *Run) takeItems(ctx context.Context) error {
 	if err := r.obeyStop(ctx); err != nil { // one that was taken before a crash
 		return err
 	}
+	held := false
 	for _, it := range items {
 		if !r.taken(it.ID) {
 			body, err := log.ParseItem(it)
@@ -194,7 +195,16 @@ func (r *Run) takeItems(ctx context.Context) error {
 				}
 				continue
 			}
+			if _, ok := body.(*log.Model); ok && r.Ended() != nil {
+				held = true // the end stays the last entry until a message opens the run
+				continue
+			}
 			switch answer := body.(type) {
+			case *log.Model:
+				if err := r.change(ctx, answer); err != nil {
+					return err
+				}
+				body = nil
 			case *log.User:
 				err = r.accept(ctx)
 			case *log.Compact:
@@ -227,6 +237,9 @@ func (r *Run) takeItems(ctx context.Context) error {
 		if err := r.obeyStop(ctx); err != nil {
 			return err
 		}
+	}
+	if held && r.Ended() == nil {
+		return r.takeItems(ctx)
 	}
 	return nil
 }
@@ -269,7 +282,7 @@ func (r *Run) ask(ctx context.Context, req *door.Request) error {
 	if _, err := r.append(ctx, &log.ModelStart{Call: r.calls + 1}); err != nil {
 		return err
 	}
-	a, err := r.cfg.Door.Call(ctx, req, door.Options{Model: r.model, MaxTokens: r.cfg.MaxTokens}, r.cfg.Emit)
+	a, err := r.door.Call(ctx, req, door.Options{Model: r.now.Model, MaxTokens: r.cfg.MaxTokens}, r.cfg.Emit)
 	if err != nil {
 		return err
 	}

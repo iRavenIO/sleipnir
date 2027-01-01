@@ -261,7 +261,6 @@ func TestAWrongCommand(t *testing.T) {
 		"no such flag":          {"--task", "Go.", "--port", "1"},
 		"a broken id":           {"--task", "Go.", "--run", "../x"},
 		"no such run":           {"--run", log.NewRunID(), "--message", "x"},
-		"another model":         {"--run", v.Run, "--model", "n"},
 		"another task":          {"--run", v.Run, "--task", "Stop."},
 		"a lost state":          {"--run", v.Run, "--state", p.state + "2"},
 		"no folder to read":     {"--task", "Go.", "--read", "docs"},
@@ -444,6 +443,58 @@ func TestAResetByTheParent(t *testing.T) {
 		}
 	}
 	t.Error("no reset in the log")
+}
+
+func (p *place) models(run string) (out []string) {
+	for _, e := range p.entries(run) {
+		if m, ok := e.Body.(*log.Model); ok {
+			out = append(out, fmt.Sprintf("%s %s %d %v", m.Model, m.Door, m.Window, m.Ignored))
+		}
+	}
+	return out
+}
+
+func without(args []string, name string) []string {
+	i := slices.Index(args, name)
+	return slices.Concat(args[:i], args[i+2:])
+}
+
+func TestAnotherModelByFlag(t *testing.T) {
+	p := newPlace(t, says("One."), says("Two."), says("Three."))
+	if err := os.WriteFile(p.policy, []byte(`{"agent":{"model":{"allow":["m","n"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := p.run(exitDone, "done", "--task", "Go.")
+	if code, _, _ := runs(t, p.args("--run", v.Run, "--message", "Go on.", "--model", "x")...); code != exitWrong || p.models(v.Run) != nil {
+		t.Errorf("a model that the policy does not name: %d, %q", code, p.models(v.Run))
+	}
+	p.run(exitDone, "done", "--run", v.Run, "--message", "Go on.", "--model", "n", "--window", "64000")
+	// Without the flags the run keeps what it has.
+	code, out, errs := runs(t, without(without(p.args("--run", v.Run, "--message", "Go on."), "--model"), "--door")...)
+	if got := p.models(v.Run); code != exitDone || !slices.Equal(got, []string{"n openai_chat 64000 false"}) {
+		t.Errorf("%d, %q, %s%s", code, got, out, errs)
+	}
+	if code, _, _ := runs(t, without(p.args("--task", "Go."), "--model")...); code != exitWrong {
+		t.Errorf("a new run without a model: %d", code)
+	}
+}
+
+func TestAnotherModelByTheParent(t *testing.T) {
+	for policy, want := range map[string]string{`{"agent":{"model":{"allow":["m","n"]}}}`: "n openai_chat 0 false", `{}`: "n openai_chat 0 true"} {
+		p := newPlace(t, calls("host__look", `{}`), says("Done."))
+		if err := os.WriteFile(p.policy, []byte(policy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, v := p.serve(p.hostArgs("--task", "Go."), func(l hostLine) string {
+			if l.Type == "ask" {
+				return fmt.Sprintf(`{"type":"answer","ask":%q,"answer":"yes"}`, l.Ask)
+			}
+			return `{"type":"model","model":"n"}` + "\n" + answerOf(l, "done", "7")
+		})
+		if got := p.models(v.Run); code != exitDone || !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %d, %q", policy, code, got)
+		}
+	}
 }
 
 // When the input ends, nobody can answer any more, and the run does not wait for an hour.
