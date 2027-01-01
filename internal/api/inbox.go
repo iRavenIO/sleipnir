@@ -75,6 +75,9 @@ func (s *Service) message(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
+	if err := s.credential(r, run.ID); err != nil {
+		return err
+	}
 	if err := s.put(ctx, run, store, item, &log.User{Text: in.Text}); err != nil {
 		return err
 	}
@@ -170,6 +173,9 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) error {
 		return errs.New("not_found")
 	case !isOpen:
 		return errs.New("ask_answered")
+	}
+	if err := s.credential(r, run.ID); err != nil {
+		return err
 	}
 	// A question has one place for its answer, so the second of two that come at once finds it taken.
 	item := log.ItemPrefix + strings.TrimPrefix(ask, log.AskPrefix)

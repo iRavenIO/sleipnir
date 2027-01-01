@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/getkin/kin-openapi v0.154.0
-	github.com/iRavenIO/odin v0.0.0-20270101143953-92998162d0d2
+	github.com/iRavenIO/odin v0.0.0-20270101153145-5ca2887f6a59
 	github.com/nats-io/nats.go v1.56.0
 	go.starlark.net v0.0.0-20261221180255-43101ead1d42
 	golang.org/x/net v0.63.0

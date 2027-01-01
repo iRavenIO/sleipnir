@@ -255,6 +255,7 @@ func (p *program) newService(stopping <-chan struct{}) *service.Service {
 		Stopping: stopping,
 		Defaults: p.defaults,
 		Tools:    tools,
+		Creds:    p.credentials(),
 		Program:  version.Release,
 	}
 }

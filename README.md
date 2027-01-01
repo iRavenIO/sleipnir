@@ -223,6 +223,16 @@ An event `gap` ends the stream: `{"type":"gap","after":12}`. Ask again with that
 | The queue | A run starts up to 10 seconds later |
 | The database | Runs go on. **A call that must not run twice is not run**, because nobody can note that it starts. It closes with an error that the model sees. Calls that only read go on |
 
+### What a run may do in Odin
+
+A run works on after the token of its user has ended. So each run gets a credential of its own from Heimdall, which acts for that user and can only ask a model (`huginn.call`).
+
+- **The user gives it, by sending something.** A create, a message and an answer carry the user's token, and with it the service asks Heimdall for a credential for that one run. A key of the installation that names a user has no such token, so it cannot make a run.
+- **It lasts 60 minutes, and the worker renews it while the run works.** Heimdall refuses that 24 hours after the user last sent something.
+- **A run whose credential has ended waits**, with the cause `credential`. The next message or answer opens it again.
+- **It is stored sealed**, and only a worker can open it. It is ended a minute after the run has ended, and at once when the run is deleted.
+- **Each call of a model names the run** as `odin-tag-run` and `odin-session-id`, and a trace in `odin-trace-id` and `odin-parent-id`.
+
 ### After a backup was put back
 
 The database keeps, for each run, how far its log had come before a call that must not run twice. So the service sees by itself when the object store alone was put back to an older copy. When the database was put back too, nothing can see it, and you have to say so before the workers start:
@@ -237,12 +247,12 @@ A run whose newest entry is older than that time then ends with `older_copy`, an
 
 It needs the stores of Odin and reads from the environment: `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_SLEIPNIR_DB_URL`, `ODIN_CACHE_URL`, `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL` and `ODIN_KEYSERVICE_ROLE`. Run `sleipnir migrate` first, and again with each new version. Requests come in at port 8080. Port 8081 is for the installation: `/readyz`, `/healthz` and `/metrics`.
 
-An administrator then chooses a model in Odin's settings. Until then a create is refused with `not_ready`.
+An administrator then chooses a model in Odin's settings and gives the service its key. Until then a create is refused with `not_ready`.
 
 | Setting | Holds | Without it |
 |---|---|---|
 | `sleipnir.model.name`, `.door`, `.window` | the model, its interface, and how many tokens it can hold | no run is made |
-| `sleipnir.model.key` | the key of the installation at Huginn, sealed | the runs wait |
+| `sleipnir.runs.key` | the key of the service at Heimdall, sealed: a key of the installation that belongs to a key client and has the scopes `heimdall.run.issue` and `run:huginn.call` | no run is made |
 | `sleipnir.work.max_runs` | how many runs one copy of the worker holds | 200 |
 | `sleipnir.tools.servers` | the MCP servers that a run may name, each with its address | a run has no tool but the built-in ones |
 | `sleipnir.limits.turns`, `.minutes`, `.model_calls` | the most that a run can have | 50, 30 and 300 |

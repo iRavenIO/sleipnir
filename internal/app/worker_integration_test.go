@@ -35,6 +35,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/door/standin"
+	"github.com/iRavenIO/sleipnir/internal/cred"
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/log/objstore"
@@ -127,6 +128,7 @@ type scene struct {
 	user        string // whose runs these are
 	model       *standin.Server
 	table       *runs.Table
+	creds       *cred.Keeper
 	logs        *runs.Logs
 	store       *blob.Store
 	env         []string
@@ -137,11 +139,13 @@ func (w *world) scene(t *testing.T, steps ...standin.Step) *scene {
 	s := &scene{world: w, tenant: ids.New("tnt"), user: ids.New("usr"), dir: t.TempDir(), model: standin.New(steps...)}
 	mux := http.NewServeMux()
 	mux.Handle("/huginn/", http.StripPrefix("/huginn", s.model))
+	w.heimdall.on(mux)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	s.store = w.open(t, s.tenant)
 	keys := got(sealer.OpenWithTokenFile(w.stack.Var("ODIN_KEYSERVICE_URL"), w.tokenFile("api"), w.stack.Name()))(t)
 	s.table = &runs.Table{DB: w.db, Tenant: s.tenant, Clock: clock.System{}}
+	s.creds = w.keeper(s.table, keys, server.URL)
 	s.logs = &runs.Logs{Objects: func(context.Context) (objstore.Objects, error) { return s.store, nil }, Keys: keys, Tenant: s.tenant}
 	s.env = append(slices.Clone(w.env), "ODIN_TENANT_ID="+s.tenant, "ODIN_BASE_URL="+server.URL, "ODIN_KEYSERVICE_TOKEN_FILE="+w.tokenFile("work"), asWorker+"="+s.dir)
 	t.Cleanup(func() {
@@ -165,6 +169,7 @@ func (s *scene) create(t *testing.T) string {
 	ctx, id := t.Context(), log.NewRunID()
 	key := got(s.logs.NewKey(ctx, id))(t)
 	must(t, s.table.Make(ctx, id, s.user, key))
+	must(t, s.creds.Begin(ctx, id, "a token of the user"))
 	store := got(s.logs.Open(ctx, id, key))(t)
 	got(loop.Start(ctx, loop.Config{Store: store, Keeper: &log.MemoryKeeper{}, Door: nobody{}, Tools: testTools(s.dir), MaxTokens: 1, Program: "test"},
 		loop.Create{Run: id, Model: "m", Door: "openai_chat", Task: "Go.", Person: true}))(t)
@@ -370,11 +375,11 @@ func TestWorkers(t *testing.T) {
 			if counts := now["counts"].(map[string]any); now["cause"] != loop.CauseDone || counts["model_calls"] != 1.0 {
 				t.Errorf("%v", now)
 			}
-			if sent := s.model.Requests(); len(sent) != 1 || sent[0].Header.Get("Authorization") != "Bearer "+modelKey {
-				t.Errorf("%d requests, or without the key", len(sent))
+			if sent := s.model.Requests(); len(sent) != 1 || sent[0].Header.Get("Authorization") != "Bearer "+ofRun+"-"+id || sent[0].Header.Get("odin-tag-run") != id {
+				t.Errorf("%d requests, or without the credential and the tag of the run", len(sent))
 			}
-			if out := w.out.String(); strings.Contains(out, marker) || strings.Contains(out, modelKey) {
-				t.Error("a log line holds the task or the key")
+			if out := w.out.String(); strings.Contains(out, marker) || strings.Contains(out, runsKey) || strings.Contains(out, ofRun) {
+				t.Error("a log line holds the task, the key or the credential")
 			}
 
 			// Whoever follows from the start, comes late, or reads page by page gets the same entries.

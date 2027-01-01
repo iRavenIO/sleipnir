@@ -36,6 +36,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/testkit"
 
 	"github.com/iRavenIO/sleipnir/internal/api"
+	"github.com/iRavenIO/sleipnir/internal/cred"
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/log/objstore"
@@ -43,9 +44,6 @@ import (
 
 // marker stands in every text that only the log of a run may hold.
 const marker = "Ygdrasilswurzel4711"
-
-// modelKey stands for the key of the installation at Huginn.
-const modelKey = "Mimirsbrunnen0815"
 
 // must stops the test at an error.
 func must(t *testing.T, err error) {
@@ -61,14 +59,15 @@ func got[T any](v T, err error) func(t *testing.T) T {
 
 // world is the development stack with the program on it.
 type world struct {
-	stack   *testkit.Env
-	db      *rq.DB
-	issuer  *testkit.Issuer // stands for Heimdall
-	objects *blob.Store
-	program string
-	env     []string
-	base    string
-	out     *output
+	stack    *testkit.Env
+	db       *rq.DB
+	issuer   *testkit.Issuer // stands for Heimdall, with the next
+	heimdall *heimdall
+	objects  *blob.Store
+	program  string
+	env      []string
+	base     string
+	out      *output
 }
 
 // output is what the program writes.
@@ -109,7 +108,7 @@ const tables = `SELECT name FROM sqlite_master WHERE type = 'table' AND name LIK
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	ctx := context.Background()
-	w := &world{stack: testkit.Stack(t), out: &output{}}
+	w := &world{stack: testkit.Stack(t), out: &output{}, heimdall: newHeimdall()}
 	w.db = got(rq.Open(w.stack.Var("ODIN_SLEIPNIR_DB_URL")))(t)
 	if found := w.query(t, tables); len(found) != 0 {
 		t.Skipf("NOT RUN: the stack already holds %d tables of Sleipnir", len(found))
@@ -121,6 +120,7 @@ func newWorld(t *testing.T) *world {
 	})
 	entries := w.stack.Cache()
 	w.issuer = testkit.NewIssuer(t, entries, clock.System{})
+	w.issuer.Base = w.heimdall.before(t, w.issuer.Base)
 	w.objects = w.open(t, w.issuer.Tenant)
 
 	entry := func(key string, v any) {
@@ -174,7 +174,7 @@ func (w *world) values(t *testing.T) map[string]any {
 		out[objectStore+name] = value(w.stack.Var("DEV_OBJECT_STORE_" + from))
 	}
 	root := got(sealer.OpenWithTokenFile(w.stack.Var("ODIN_KEYSERVICE_URL"), w.stack.KeyServiceTokenFile(), w.stack.Name()))(t)
-	for name, secret := range map[string]string{objectStore + "secret_key": w.stack.Var("DEV_OBJECT_STORE_SECRET_KEY"), "sleipnir.model.key": modelKey} {
+	for name, secret := range map[string]string{objectStore + "secret_key": w.stack.Var("DEV_OBJECT_STORE_SECRET_KEY"), "sleipnir.runs.key": runsKey} {
 		sealed := got(root.Seal(context.Background(), "odin-sleipnir-settings", []byte(secret), "settings/"+name))(t)
 		out[name] = value(map[string]string{"sealed": sealed})
 	}
@@ -285,11 +285,18 @@ func (w *world) stored(t *testing.T, run string) (out []string) {
 func (w *world) inside(t *testing.T) *api.Service {
 	t.Helper()
 	keys := got(sealer.OpenWithTokenFile(w.stack.Var("ODIN_KEYSERVICE_URL"), w.tokenFile(API), w.stack.Name()))(t)
+	table := &runs.Table{DB: w.db, Tenant: w.issuer.Tenant, Clock: clock.System{}}
 	return &api.Service{
-		Table: &runs.Table{DB: w.db, Tenant: w.issuer.Tenant, Clock: clock.System{}},
+		Table: table,
+		Creds: w.keeper(table, keys, w.issuer.Base),
 		Logs:  &runs.Logs{Objects: func(context.Context) (objstore.Objects, error) { return w.objects, nil }, Keys: keys, Tenant: w.issuer.Tenant},
 		Keys:  got(once.Open(w.db, "sleipnir_", clock.System{}))(t),
 	}
+}
+
+func (w *world) keeper(table *runs.Table, keys *sealer.Sealer, base string) *cred.Keeper {
+	return &cred.Keeper{Keys: keys, Table: table, Tenant: table.Tenant,
+		Heimdall: cred.Heimdall{Base: base, Key: func(context.Context) ([]byte, error) { return []byte(runsKey), nil }}}
 }
 
 func TestService(t *testing.T) {
@@ -385,6 +392,8 @@ func TestService(t *testing.T) {
 		}
 	})
 
+	t.Run("the credential of a run", func(t *testing.T) { w.credentials(t, me) })
+
 	t.Run("what is refused", func(t *testing.T) {
 		had := len(w.query(t, "SELECT id FROM sleipnir_runs WHERE phase = 'open'"))
 		for body, want := range map[string]string{
@@ -453,6 +462,9 @@ func TestService(t *testing.T) {
 		}
 		if rows := w.query(t, "SELECT id FROM sleipnir_runs WHERE id = '"+run+"'"); len(rows) != 0 {
 			t.Error("the row is left")
+		}
+		if _, ended := w.heimdall.of(run); ended != 1 {
+			t.Errorf("its credential was ended %d times", ended)
 		}
 		if status, _ := w.ask(t, me, "GET", "/runs/"+run, ""); status != http.StatusNotFound {
 			t.Errorf("%d", status)

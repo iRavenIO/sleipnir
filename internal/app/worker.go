@@ -2,15 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/odin/pkg/version"
 
 	root "github.com/iRavenIO/sleipnir"
 	"github.com/iRavenIO/sleipnir/door"
 	service "github.com/iRavenIO/sleipnir/internal/api"
+	"github.com/iRavenIO/sleipnir/internal/cred"
 	"github.com/iRavenIO/sleipnir/internal/work"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop"
@@ -33,8 +36,8 @@ func (p *program) newWorker() *work.Worker {
 			return seal, err
 		},
 		Cache: p.cache, Queue: p.queue, Wake: service.Wake,
-		Max:     func() int { return int(p.settings.Int(root.SettingMaxRuns)) },
-		Equip:   p.equip,
+		Max:   func() int { return int(p.settings.Int(root.SettingMaxRuns)) },
+		Equip: p.equip, EndCredential: p.credentials().End,
 		Program: version.Release,
 	}
 }
@@ -42,12 +45,8 @@ func (p *program) newWorker() *work.Worker {
 // equip gives a run what its log names: its model at Huginn and its MCP servers. Without a policy each call of a tool is a
 // question to the person.
 func (p *program) equip(ctx context.Context, _ string, start *log.Start, store log.Store) (loop.Config, error) {
-	key, err := p.settings.Secret(ctx, root.SettingKey)
-	if err != nil {
-		return loop.Config{}, err
-	}
-	defer clear(key)
-	doors := doorsAt(p.baseURL+"/huginn", string(key))
+	pass := p.credentials().Pass(start.Run)
+	doors := doorsAt(p.baseURL+"/huginn", pass)
 	model, err := doors(start.Door)
 	if err != nil {
 		return loop.Config{}, err
@@ -68,15 +67,29 @@ func (p *program) equip(ctx context.Context, _ string, start *log.Start, store l
 		Policy: policy.Policy{Model: policy.Model{Allow: []string{start.Model}}, MCP: policy.MCP{Allow: serversOf(start)}}}, nil
 }
 
-func doorsAt(base, key string) func(name string) (door.Door, error) {
+func (p *program) credentials() *cred.Keeper {
+	return &cred.Keeper{Keys: p.sealer, Table: p.table(), Tenant: p.tenant,
+		Heimdall: cred.Heimdall{Base: p.baseURL, Key: p.runsKey}}
+}
+
+// runsKey gives the key of the service at Heimdall, and nothing while nobody has set one.
+func (p *program) runsKey(ctx context.Context) ([]byte, error) {
+	key, err := p.settings.Secret(ctx, root.SettingKey)
+	if errors.Is(err, settings.ErrNotSet) {
+		return nil, nil
+	}
+	return key, err
+}
+
+func doorsAt(base string, pass *cred.Pass) func(name string) (door.Door, error) {
 	return func(name string) (door.Door, error) {
 		switch name {
 		case "anthropic_messages":
-			return door.NewMessages(base, key), nil
+			return pass.Door(func(key string) door.Door { return door.NewMessages(base, key) }), nil
 		case "openai_responses":
-			return door.NewResponses(base, key), nil
+			return pass.Door(func(key string) door.Door { return door.NewResponses(base, key) }), nil
 		case "openai_chat":
-			return door.NewChat(base, key), nil
+			return pass.Door(func(key string) door.Door { return door.NewChat(base, key) }), nil
 		}
 		return nil, fmt.Errorf("there is no door %q", name)
 	}

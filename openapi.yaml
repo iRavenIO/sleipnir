@@ -9,7 +9,7 @@ paths:
     post:
       operationId: createRun
       summary: Makes a run and hands it to a worker (sleipnir.run.create; every signed-in user).
-      description: "The task and the instructions go into the log of the run and nowhere else. Errors: 400 invalid_request, policy_unsupported; 409 idempotency_conflict; 502 tools_unavailable; 503 not_ready, store_unavailable, key_service_unavailable."
+      description: "The task and the instructions go into the log of the run and nowhere else. Errors: 400 invalid_request, policy_unsupported; 403 forbidden for a key, which has no token of the user from which the run could get its credential, and for an application without the scope huginn.call; 409 idempotency_conflict; 502 tools_unavailable; 503 not_ready, credential_unavailable, store_unavailable, key_service_unavailable."
       parameters:
         - name: Idempotency-Key
           in: header
@@ -139,7 +139,8 @@ paths:
       summary: A message to the model (sleipnir.run.control; every signed-in user for their own runs).
       description: >-
         A run at work reads it before its next question to the model, never between a call and its result. A run that has ended
-        goes on. Send an Idempotency-Key, so that a repeat is one message. Errors: 400 invalid_request; 404 not_found.
+        goes on, and so does one that waits with the cause credential. Send an Idempotency-Key, so that a repeat is one message. Errors:
+        400 invalid_request; 403 forbidden and 503 not_ready, credential_unavailable, when the run has no credential and gets none; 404 not_found.
       requestBody:
         required: true
         content:
@@ -207,7 +208,7 @@ paths:
     post:
       operationId: answerAsk
       summary: The answer to a question (sleipnir.run.answer; every signed-in user for their own runs).
-      description: "The first answer counts. Errors: 400 invalid_request; 404 not_found; 409 ask_answered."
+      description: "The first answer counts. Errors: 400 invalid_request; 403 forbidden and 503 not_ready, credential_unavailable, when the run has no credential and gets none; 404 not_found; 409 ask_answered."
       requestBody:
         required: true
         content:
@@ -277,7 +278,7 @@ components:
       properties:
         id: { type: string }
         state: { type: string, enum: [queued, running, waiting, ended] }
-        cause: { type: [string, "null"], description: "Why the run ended or waits." }
+        cause: { type: [string, "null"], description: "Why the run ended or waits. A run that waits with the cause credential may call no model any more: a message of its user opens it again." }
         counts:
           type: object
           additionalProperties: false

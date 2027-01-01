@@ -18,6 +18,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/odin/pkg/queue"
 
+	"github.com/iRavenIO/sleipnir/internal/cred"
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop"
@@ -48,6 +49,8 @@ type Table interface {
 	Settle(ctx context.Context, id, holder string, told int64, o runs.Outcome) (more int64, err error)
 	Untold(ctx context.Context, limit int) ([]runs.Untold, error)
 	Told(ctx context.Context, id, holder string, seq uint64) error
+	Over(ctx context.Context, limit int) ([]runs.Over, error)
+	DropCredential(ctx context.Context, o runs.Over) error
 }
 
 // Queue hears of runs and tells of them. *queue.Conn is one.
@@ -73,6 +76,8 @@ type Worker struct {
 	// Equip gives the door, the tools and the policy of a run from the first entry of its log. The worker fills in the
 	// rest.
 	Equip func(ctx context.Context, user string, start *log.Start, store log.Store) (loop.Config, error)
+	// EndCredential ends what a run shows at the other products of Odin.
+	EndCredential func(ctx context.Context, run string) error
 	// Program is the version that a log names.
 	Program string
 
@@ -128,6 +133,11 @@ func (w *Worker) Run(ctx context.Context) {
 	w.work.Go(func() {
 		for w.lookUntold(ctx); pause(ctx, lookEvery); {
 			w.lookUntold(ctx)
+		}
+	})
+	w.work.Go(func() {
+		for w.endCredentials(ctx); pause(ctx, lookEvery); {
+			w.endCredentials(ctx)
 		}
 	})
 	w.look(ctx)
@@ -376,6 +386,8 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, e
 	case errors.As(err, &waits):
 		out.State, out.Due = runs.Waiting, waits.Until
 		return out, nil
+	case errors.Is(err, cred.ErrNone):
+		return noCredential(out), nil
 	case err != nil:
 		return out, err
 	}
