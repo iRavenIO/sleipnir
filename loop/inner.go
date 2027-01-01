@@ -31,7 +31,7 @@ const (
 const maxInnerArgs = 1 << 20
 
 // onlyOuter names kinds of tools that no other call can make, beside those of the class outer.
-var onlyOuter = []string{tool.ScriptName, "agent", "hand_in"}
+var onlyOuter = []string{tool.ScriptName, tool.AgentName, "hand_in"}
 
 var (
 	errOtherCall = errors.New("run again, it made another inner call than before")

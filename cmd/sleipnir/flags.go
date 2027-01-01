@@ -356,6 +356,10 @@ func readPolicy(text []byte) (policy.Policy, error) {
 				TimeoutMinutes int `json:"timeout_minutes"`
 				Max            int `json:"max"`
 			} `json:"ask"`
+			Subagents struct {
+				Depth int `json:"depth"`
+				Max   int `json:"max"`
+			} `json:"subagents"`
 			Tainted policy.Decision `json:"tainted"`
 			Script  bool            `json:"script"`
 		} `json:"agent"`
@@ -364,10 +368,13 @@ func readPolicy(text []byte) (policy.Policy, error) {
 		return policy.Policy{}, err
 	}
 	a := v.Agent
-	for _, n := range []int{a.Limits.Turns, a.Limits.Minutes, a.Limits.ModelCalls, a.Limits.InnerCalls, a.Ask.TimeoutMinutes, a.Ask.Max} {
+	for _, n := range []int{a.Limits.Turns, a.Limits.Minutes, a.Limits.ModelCalls, a.Limits.InnerCalls, a.Ask.TimeoutMinutes, a.Ask.Max, a.Subagents.Depth, a.Subagents.Max} {
 		if n < 0 {
 			return policy.Policy{}, errors.New("a number is under 0")
 		}
+	}
+	if a.Subagents.Depth > policy.MostDepth || a.Subagents.Max > policy.MostSubagents {
+		return policy.Policy{}, fmt.Errorf("agent.subagents.depth is at most %d, and agent.subagents.max at most %d", policy.MostDepth, policy.MostSubagents)
 	}
 	if !slices.Contains([]policy.Decision{"", policy.Deny, policy.Ask, policy.Allow}, a.Tainted) {
 		return policy.Policy{}, errors.New("agent.tainted is deny, ask or allow")
@@ -380,6 +387,7 @@ func readPolicy(text []byte) (policy.Policy, error) {
 		Model:     policy.Model(a.Model),
 		Limits:    policy.Limits(a.Limits),
 		Questions: policy.Questions(a.Ask),
+		Subagents: policy.Subagents(a.Subagents),
 		Tainted:   a.Tainted,
 		Script:    a.Script,
 	}, nil

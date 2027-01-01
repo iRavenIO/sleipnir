@@ -112,7 +112,7 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 		return 0, err
 	}
 	cfg := loop.Config{
-		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: tools, Points: caller.points(s.points), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
+		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: tools, Subs: s.openSub, Points: caller.points(s.points), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
 		Asker: func(ask log.Ask, until time.Time) {
 			d.ask(ask, until)
 			out.ask(ask, until)
@@ -237,6 +237,18 @@ func (s *settings) withScript(tools []tool.Tool, old []log.Entry) ([]tool.Tool, 
 		}
 	}
 	return append(tools, script.New(program, names)), nil
+}
+
+// openSub opens the log of a subagent, which lies beside that of its run.
+func (s *settings) openSub(ctx context.Context, run string) (log.Store, error) {
+	store, err := log.OpenFile(ctx, s.logs, run)
+	if errors.Is(err, fs.ErrNotExist) {
+		store, err = log.CreateFile(ctx, s.logs, run)
+	}
+	if err != nil {
+		return nil, err // and not a nil *log.FileStore in an interface
+	}
+	return store, nil
 }
 
 // openLog opens the log of the run, or makes an empty one. What the log says about the run must fit the flags.

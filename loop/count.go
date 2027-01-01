@@ -156,6 +156,11 @@ func (r *Run) mayCall() error {
 	if slept {
 		return errSlept
 	}
+	if root := r.tree.root; root != r { // the time is that of the whole tree
+		if left, _ := root.clock(); left <= 0 {
+			return &endError{CauseMinutes}
+		}
+	}
 	if same(r.Entries()) >= maxSame {
 		return &endError{CauseLoop}
 	}
@@ -170,7 +175,7 @@ func (r *Run) mayAsk() error {
 	switch {
 	case !r.cfg.Policy.MayUse(r.now.Model):
 		return &endError{CausePolicy}
-	case r.calls >= r.limits.ModelCalls:
+	case r.tree.full():
 		return &endError{CauseModelCalls}
 	case turns(r.entries) >= r.limits.Turns:
 		return &endError{CauseTurns}

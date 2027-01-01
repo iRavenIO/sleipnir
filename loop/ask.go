@@ -47,6 +47,9 @@ func (r *Run) isOwn(name string) bool {
 func (r *Run) permit(ctx context.Context, others *sync.WaitGroup, ref log.CallRef, b log.Block) (string, error) {
 	v := r.judgeCall(b.Tool, b.Args)
 	if v.Decision == policy.Deny {
+		if r.needsParent(b.Tool, b.Args) {
+			return textAskParent, nil
+		}
 		return v.why, nil
 	}
 	denied, touch, err := r.beforeTool(ctx, b.Tool, b.Args)
@@ -57,6 +60,9 @@ func (r *Run) permit(ctx context.Context, others *sync.WaitGroup, ref log.CallRe
 	content := b.Tool == tool.AskName
 	if ask == nil && !content && touch == "" && (v.Decision == policy.Allow || r.standing(b.Tool, v)) {
 		return "", nil
+	}
+	if r.cfg.parent != nil {
+		return textAskParent, nil
 	}
 	// The person reads what this program says about the call, also when the question stands in the log already.
 	now := &log.Ask{Ask: log.NewAskID(), For: ref, Tool: b.Tool}

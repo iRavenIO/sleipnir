@@ -2,6 +2,7 @@ package log
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -23,6 +24,17 @@ const (
 
 // NewRunID makes the id of a run.
 func NewRunID() string { return RunPrefix + ids.next(time.Now()) }
+
+// ChildRunID gives the id of the run that the entry seq of another run has started. It is the same one each time.
+func ChildRunID(parent string, seq uint64) string {
+	const timeLen = 10 // the letters of a ULID that hold its time
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%d", parent, seq))
+	id := []byte(strings.TrimPrefix(parent, RunPrefix))[:timeLen]
+	for _, b := range sum[:ulidLen-timeLen] {
+		id = append(id, ulidAlphabet[b&31])
+	}
+	return RunPrefix + string(id)
+}
 
 // NewAskID makes the id of a question to the person.
 func NewAskID() string { return AskPrefix + ids.next(time.Now()) }

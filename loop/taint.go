@@ -43,8 +43,11 @@ func (r *Run) isOutward(name string) bool {
 }
 
 // judgeCall says what the policy makes of a call.
-func (r *Run) judgeCall(name, args string) verdict {
-	v := verdict{Decision: r.cfg.Policy.Tool(name, r.person), why: textForbidden, target: name}
+func (r *Run) judgeCall(name, args string) verdict { return r.judgeAs(name, args, r.person) }
+
+// judgeAs says what the policy would make of it with a person there, or without one.
+func (r *Run) judgeAs(name, args string, person bool) verdict {
+	v := verdict{Decision: r.cfg.Policy.Tool(name, person), why: textForbidden, target: name}
 	if name == tool.ScriptName && !r.cfg.Policy.Script {
 		v.Decision = policy.Deny
 		return v
@@ -64,7 +67,7 @@ func (r *Run) judgeCall(name, args string) verdict {
 			switch {
 			case r.cfg.Policy.MayFetch(u):
 				v.Decision = policy.Allow
-			case r.person:
+			case person:
 				v.Decision = policy.Ask
 			default:
 				v.Decision = policy.Deny
@@ -75,7 +78,7 @@ func (r *Run) judgeCall(name, args string) verdict {
 		return v
 	}
 	v.marked = true
-	switch r.cfg.Policy.AfterMark(r.person) {
+	switch r.cfg.Policy.AfterMark(person) {
 	case policy.Deny:
 		v.Decision, v.why = policy.Deny, textMarked
 	case policy.Ask:

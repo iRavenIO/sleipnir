@@ -76,6 +76,14 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	for _, e := range entries {
 		r.remember(e)
 	}
+	r.restored = opt.RestoredBefore
+	if start.Parent != nil {
+		r.depth = start.Parent.Depth
+	}
+	calls, moved := r.below(ctx, r.id, entries)
+	if cfg.parent == nil { // otherwise the root has counted them
+		r.tree.calls = r.calls + calls
+	}
 	if opt.Anew != nil {
 		if err := r.anew(ctx, *opt.Anew); err != nil {
 			return nil, err
@@ -104,7 +112,7 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 			return nil, err
 		}
 	}
-	if r.resumes() >= maxResumes {
+	if r.resumes(moved) >= maxResumes {
 		return r, r.end(ctx, CauseResumeLoop, textGivenUp)
 	}
 	return r, nil
@@ -141,14 +149,17 @@ func (r *Run) mayGoOn(t knownTool, began log.Effect, b log.Block) bool {
 
 // resumes counts how often the run was taken up since anything came of it. A model call that began does not count as
 // something, because it may be what stops the program. While a question is open the run only waits, so then none counts.
-func (r *Run) resumes() int {
+// moved is when a run below this one came forward last: a run that waits for a subagent writes nothing itself.
+func (r *Run) resumes(moved time.Time) int {
 	n := 0
 	var o openEntries
 	for _, e := range r.entries {
 		o.see(e)
 		switch body := e.Body.(type) {
 		case *log.Resume:
-			if body.Slept == 0 && len(o.asks) == 0 {
+			if e.At.Before(moved) {
+				n = 0
+			} else if body.Slept == 0 && len(o.asks) == 0 {
 				n++
 			}
 		case *log.Assistant, *log.Compact, *log.ToolEnd, *log.User, *log.Answer:
@@ -237,8 +248,10 @@ type lastCalls struct {
 	seq     uint64
 	body    *log.Assistant
 	started map[log.CallRef]startedCall
-	closed  map[log.CallRef]bool
-	open    int
+	// keepAgents leaves the calls of subagents open.
+	keepAgents bool
+	closed     map[log.CallRef]bool
+	open       int
 }
 
 func lastAnswer(entries []log.Entry) lastCalls {
@@ -294,6 +307,9 @@ func (r *Run) closeCalls(ctx context.Context, a lastCalls, unstarted string) err
 		}
 		var err error
 		if start, ok := a.started[ref]; ok {
+			if a.keepAgents && isAgent(r.tools[b.Tool].Tool) {
+				continue
+			}
 			if err = r.closeOuter(ctx, start.seq, unstarted); err == nil {
 				err = r.lose(ctx, start)
 			}
