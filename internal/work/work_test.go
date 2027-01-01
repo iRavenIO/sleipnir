@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -42,6 +44,8 @@ type row struct {
 	runs.Outcome
 	holder string
 	told   int64
+	untold string
+	seq    uint64
 }
 
 func (t *table) fault() error {
@@ -94,7 +98,7 @@ func (t *table) Take(_ context.Context, id, holder string) (runs.Taken, bool, er
 		return runs.Taken{}, false, t.fault()
 	}
 	r.State, r.holder = runs.Running, holder
-	return runs.Taken{Told: r.told}, true, nil
+	return runs.Taken{User: "usr_1", Told: r.told, Seq: r.seq}, true, nil
 }
 
 func (t *table) Settle(_ context.Context, id, holder string, told int64, o runs.Outcome) (int64, error) {
@@ -111,10 +115,32 @@ func (t *table) Settle(_ context.Context, id, holder string, told int64, o runs.
 		return r.told, nil
 	}
 	if r.holder == holder {
-		r.Outcome, r.holder = o, ""
+		r.Outcome, r.holder, r.untold = o, "", holder
 		t.settled++
 	}
 	return 0, nil
+}
+
+func (t *table) Untold(context.Context, int) (out []runs.Untold, _ error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, r := range t.rows {
+		if r.untold != "" {
+			out = append(out, runs.Untold{ID: id, User: "usr_1", Holder: r.untold, Seq: r.seq})
+		}
+	}
+	return out, t.fault()
+}
+
+func (t *table) Told(_ context.Context, id, holder string, seq uint64) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r := t.rows[id]; !t.away {
+		if r.seq = max(r.seq, seq); r.untold == holder {
+			r.untold = ""
+		}
+	}
+	return t.fault()
 }
 
 func (t *table) row(id string) runs.Outcome {
@@ -172,6 +198,8 @@ type wakes struct {
 	mu   sync.Mutex
 	hear []func(queue.Message)
 	told []live.News
+	away bool
+	kept map[string]string // the events of runs by their ids
 }
 
 func (w *wakes) Follow(_ context.Context, _ string, h func(queue.Message)) error {
@@ -187,6 +215,28 @@ func (w *wakes) PublishPlain(_ context.Context, _ string, data any) error {
 	w.told = append(w.told, data.(live.News))
 	return errAway // a run does not care
 }
+
+func (w *wakes) PublishAs(_ context.Context, subject, id string, _ queue.Actor, data any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.away {
+		return errAway
+	}
+	d := data.(map[string]string)
+	if w.kept == nil {
+		w.kept = map[string]string{}
+	}
+	w.kept[id] = subject + " " + d["state"] + d["how"] + d["kind"]
+	return nil
+}
+
+func (w *wakes) events() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return strings.Join(slices.Sorted(maps.Values(w.kept)), ", ")
+}
+
+func (w *wakes) setAway(away bool) { w.mu.Lock(); w.away = away; w.mu.Unlock() }
 
 func (w *wakes) wake(id string) {
 	data, _ := json.Marshal(map[string]string{"run": id})
@@ -680,5 +730,81 @@ func TestTextInParts(t *testing.T) {
 		if want := []live.Delta{{Answer: 7, Part: 0, Text: "a"}, {Answer: 7, Part: 1, Text: "b"}, {Answer: 7, Part: 2, Text: "c"}}; !slices.Equal(got, want) {
 			t.Errorf("%+v", got)
 		}
+	})
+}
+
+func TestEventsOfARun(t *testing.T) {
+	const asked, answered, done = "odin.sleipnir.question.opened call", "odin.sleipnir.question.closed timeout", "odin.sleipnir.run.ended done"
+	waits := func(w *world, id string) {
+		w.is(id, runs.Waiting, "")
+		time.Sleep(time.Until(w.table.row(id).Due) + 2*lookEvery)
+		w.is(id, runs.Ended, loop.CauseDone)
+	}
+	for name, one := range map[string]struct {
+		do   func(w *world, id string)
+		want string
+	}{
+		"all is well": {waits, strings.Join([]string{asked, answered, done}, ", ")},
+		"the queue is away to the end": {func(w *world, id string) {
+			w.wakes.setAway(true)
+			waits(w, id)
+			if got := w.wakes.events(); got != "" {
+				w.t.Error(got)
+			}
+			w.wakes.setAway(false)
+		}, strings.Join([]string{asked, answered, done}, ", ")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inTime(t, func(t *testing.T) {
+				var bench testtools.Bench
+				w := newWorld(t, bench.New("send", log.EffectOnce, nil))
+				w.policy.Tools.Allow = nil
+				id := w.create()
+				stop := w.copy(1, script(calls("send"), says()))
+				one.do(w, id)
+				time.Sleep(2 * lookEvery)
+				w.wakes.mu.Lock()
+				events := slices.Collect(maps.Values(w.wakes.kept))
+				w.wakes.mu.Unlock()
+				slices.SortFunc(events, func(a, b string) int { return strings.Index(one.want, a) - strings.Index(one.want, b) })
+				if got := strings.Join(events, ", "); got != one.want {
+					t.Error(got)
+				}
+				w.table.mu.Lock()
+				if r := w.table.rows[id]; r.untold != "" || r.seq == 0 {
+					t.Errorf("%+v", r)
+				}
+				w.table.mu.Unlock()
+				stop()
+				w.copies.Wait()
+			})
+		})
+	}
+}
+
+// The worker dies right after the last entry, before it can write or send anything.
+func TestEventOfAnEnd_AfterACrash(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		w := newWorld(t)
+		id := w.create()
+		stop := w.copy(1, script(says()))
+		w.is(id, runs.Ended, loop.CauseDone)
+		stop()
+		w.copies.Wait()
+
+		w.table.mu.Lock()
+		*w.table.rows[id] = row{Outcome: runs.Outcome{State: runs.Running}, holder: "hld_dead"}
+		w.table.mu.Unlock()
+		w.wakes.mu.Lock()
+		w.wakes.kept = nil
+		w.wakes.mu.Unlock()
+		stop = w.copy(1, script())
+		w.is(id, runs.Ended, loop.CauseDone)
+		time.Sleep(time.Second)
+		if got := w.wakes.events(); got != "odin.sleipnir.run.ended done" {
+			t.Error(got)
+		}
+		stop()
+		w.copies.Wait()
 	})
 }

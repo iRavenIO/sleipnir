@@ -347,6 +347,7 @@ func TestWorkers(t *testing.T) {
 			nc := got(nats.Connect(w.stack.Var("ODIN_QUEUE_URL")))(t)
 			t.Cleanup(nc.Close)
 			told := got(nc.SubscribeSync("odin.live.sleipnir.>"))(t)
+			events := got(nc.SubscribeSync("odin.sleipnir.>"))(t)
 			must(t, nc.Flush())
 			me := w.issuer.Token(t, nil)
 			status, made := ask(t, base, me, "POST", "/runs", `{"task":"`+marker+`"}`)
@@ -387,6 +388,15 @@ func TestWorkers(t *testing.T) {
 				t.Fatalf("%d entries, and %d events", len(all.Entries), len(live))
 			}
 			late, _ := eventsOf(t, openStream(t, base, me, id, "1"))
+			ended := 0
+			for m, err := events.NextMsg(5 * time.Second); err == nil; m, err = events.NextMsg(100 * time.Millisecond) {
+				if bytes.Contains(m.Data, []byte(id)) && m.Subject == "odin.sleipnir.run.ended" && bytes.Contains(m.Data, []byte(`"state":"done"`)) {
+					ended++
+				}
+			}
+			if ended != 1 {
+				t.Errorf("%d events of the end", ended)
+			}
 			for m, err := told.NextMsg(time.Second); err == nil; m, err = told.NextMsg(100 * time.Millisecond) {
 				if bytes.Contains(m.Data, []byte(id)) && bytes.Contains(m.Data, []byte("Done.")) {
 					t.Error("a message holds the text of the model in clear")

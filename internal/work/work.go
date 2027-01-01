@@ -46,12 +46,15 @@ type Table interface {
 	Begun(ctx context.Context, after string, limit int) ([]string, error)
 	Take(ctx context.Context, id, holder string) (runs.Taken, bool, error)
 	Settle(ctx context.Context, id, holder string, told int64, o runs.Outcome) (more int64, err error)
+	Untold(ctx context.Context, limit int) ([]runs.Untold, error)
+	Told(ctx context.Context, id, holder string, seq uint64) error
 }
 
 // Queue hears of runs and tells of them. *queue.Conn is one.
 type Queue interface {
 	Follow(ctx context.Context, subject string, h func(queue.Message)) error
 	PublishPlain(ctx context.Context, subject string, data any) error
+	PublishAs(ctx context.Context, subject, id string, actor queue.Actor, data any) error
 }
 
 // Worker holds runs.
@@ -122,6 +125,11 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 	tick := time.NewTicker(lookEvery)
 	defer tick.Stop()
+	w.work.Go(func() {
+		for w.lookUntold(ctx); pause(ctx, lookEvery); {
+			w.lookUntold(ctx)
+		}
+	})
 	w.look(ctx)
 	for {
 		select {
@@ -255,10 +263,18 @@ func (w *Worker) hold(ctx context.Context, id string, h *hold, got runs.Taken) {
 		}
 	})
 
+	events := newOutbox(id, got.User, got.Seq)
+	w.work.Go(func() { w.keepSending(held, events) })
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveIn)
+		defer cancel()
+		_ = w.finish(ctx, id, h.name, events) // the next look does it
+	}()
+
 	var failing time.Time
 	for {
 		began := time.Now()
-		out, err := w.goOn(held, id, h, got)
+		out, err := w.goOn(held, id, h, got, events)
 		if err == nil {
 			if got.Told = w.settle(held, id, h, got.Told, out); got.Told == 0 {
 				return
@@ -311,7 +327,7 @@ func (w *Worker) settle(held context.Context, id string, h *hold, told int64, o 
 
 // goOn takes the run up from its log and gives how it is left. An error says that it has not come to an end and does not
 // wait for a person.
-func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken) (runs.Outcome, error) {
+func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, events *outbox) (runs.Outcome, error) {
 	var out runs.Outcome
 	store, err := w.Open(ctx, id, got.Key)
 	if err != nil {
@@ -324,6 +340,7 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken) (
 	if len(entries) == 0 {
 		return out, loop.ErrNoRun
 	}
+	events.see(entries...)
 	start, ok := entries[0].Body.(*log.Start)
 	if !ok {
 		return out, fmt.Errorf("%w: it does not begin with start", loop.ErrLog)
@@ -338,7 +355,7 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken) (
 			return out, err
 		}
 	}
-	told := w.relay(ctx, id, h, store, seal)
+	told := w.relay(ctx, id, h, store, seal, events)
 	cfg.Emit = told.hear
 	cfg.Store, cfg.Keeper, cfg.Program, cfg.LeaveAtAsk = told, w.Table, w.Program, true
 	// The text can hold anything.

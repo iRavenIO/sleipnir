@@ -45,6 +45,8 @@ func (t *Table) Begun(ctx context.Context, after string, limit int) ([]string, e
 // Taken is what a worker needs of a run that it took.
 type Taken struct {
 	User, Key string
+	// Seq is the last entry whose events the queue has.
+	Seq uint64
 	// Told is how often a person had sent something when the run was taken.
 	Told int64
 	// RestoredBefore is the time that an administrator gave with Restored.
@@ -61,10 +63,10 @@ func (t *Table) Take(ctx context.Context, id, holder string) (got Taken, ok bool
 	}
 	// Not the number of rows, as in Open.
 	var restored int64
-	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT user_id, data_key, told," +
+	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT user_id, data_key, told, told_seq," +
 		" COALESCE((SELECT restored_at FROM sleipnir_restored WHERE tenant_id = r.tenant_id), 0)" +
 		" FROM sleipnir_runs r WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ?",
-		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &got.Told, &restored)
+		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &got.Told, &got.Seq, &restored)
 	if errs.Is(err, "not_found") {
 		return got, false, nil
 	}
@@ -96,7 +98,7 @@ func (t *Table) Settle(ctx context.Context, id, holder string, told int64, o Out
 		ended = now
 	}
 	// A run that was given back before its log could be read has no counts to tell.
-	if _, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = ?, due_at = ?, ended_at = ?, updated_at = ?, holder = ''," +
+	if _, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = ?, due_at = ?, ended_at = ?, updated_at = ?, holder = '', untold = holder," +
 		" turns = MAX(turns, ?), model_calls = MAX(model_calls, ?), tool_calls = MAX(tool_calls, ?)" +
 		" WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ? AND (told = ? OR ? = ?)",
 		Args: []any{o.State, o.Cause, due, ended, now, o.Turns, o.ModelCalls, o.ToolUses, t.Tenant, id, open, Running, holder,
@@ -129,6 +131,40 @@ func (t *Table) Tell(ctx context.Context, id string, answered bool) error {
 	if err == nil && phase != open {
 		return errs.New("not_found")
 	}
+	return err
+}
+
+// Untold is a run whose holder has left it before it was known that the queue has all of its events.
+type Untold struct {
+	ID, User, Key, Holder string
+	Seq                   uint64 // the last entry whose events the queue has
+}
+
+// untoldFor is how long a holder has to send the events itself.
+const untoldFor = 10 * time.Second
+
+// Untold gives such runs, the oldest first.
+func (t *Table) Untold(ctx context.Context, limit int) (out []Untold, err error) {
+	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, user_id, data_key, untold, told_seq FROM sleipnir_runs" +
+		" WHERE tenant_id = ? AND phase = ? AND untold <> '' AND updated_at <= ? ORDER BY updated_at LIMIT ?",
+		Args: []any{t.Tenant, open, t.now() - untoldFor.Milliseconds(), limit}})
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var u Untold
+		if err := rows.Scan(&u.ID, &u.User, &u.Key, &u.Holder, &u.Seq); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+// Told says that the queue has the events of a run up to seq. The run stays untold if another holder has left it since.
+func (t *Table) Told(ctx context.Context, id, holder string, seq uint64) error {
+	_, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET told_seq = MAX(told_seq, ?), untold = CASE untold WHEN ? THEN '' ELSE untold END" +
+		" WHERE tenant_id = ? AND id = ?", Args: []any{int64(seq), holder, t.Tenant, id}})
 	return err
 }
 

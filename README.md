@@ -211,6 +211,7 @@ An event `gap` ends the stream: `{"type":"gap","after":12}`. Ask again with that
 
 - **Any number of copies can run.** Each takes the runs that wait, up to `sleipnir.work.max_runs`. It hears of a new run at once, and looks by itself every 10 seconds, so a lost message costs no more than that.
 - **A run has one holder**, by a lease of 30 seconds in the cache. When a worker dies, another one goes on with its runs after that time. When two believe that they hold one run, the log refuses the second, and it stops.
+- **Other services learn of a run by events on the queue**: `odin.sleipnir.run.ended` with `state` (`done`, `failed` or `stopped`), `odin.sleipnir.question.opened` with `kind` (`call` or `question`), and `odin.sleipnir.question.closed` with `how` (`answered`, `ended` or `timeout`). They hold ids and no text. While the queue is away they wait, and an event that comes twice has the same id.
 - **A run that waits for a person holds no worker.** The answer gives it to the next free one.
 - **A stop reaches the holder at once**, by the same message that names a new run. Should the message get lost, the holder finds it within 2 seconds.
 - **A worker that is stopped gives its runs back**, and the next one goes on at once.
