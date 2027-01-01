@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,7 +181,11 @@ func TestOrigins(t *testing.T) {
 		side(t, 1000, func(key string) error {
 			origin := ids.New("fir")
 			a, b := both(func() (int, map[string]any) { return create(t, key, origin, "x") },
-				func() (int, map[string]any) { return w.ask(t, key, "PUT", "/origins/"+origin+"/close", "") })
+				func() (int, map[string]any) {
+					// A create has several writes. The close has to meet each of them.
+					time.Sleep(rand.N(30 * time.Millisecond))
+					return w.ask(t, key, "PUT", "/origins/"+origin+"/close", "")
+				})
 			of, _ := b.body["run"].(map[string]any)
 			switch {
 			case a.status == http.StatusCreated && of["id"] == a.body["id"]:
@@ -191,7 +197,9 @@ func TestOrigins(t *testing.T) {
 			}
 			return nil
 		})
-		t.Logf("%d runs, %d closed", began.Load(), closed.Load())
+		if t.Logf("%d runs, %d closed", began.Load(), closed.Load()); began.Load() == 0 || closed.Load() == 0 {
+			t.Error("one of the two always came first")
+		}
 		w.onlyRuns(t)
 	})
 
@@ -234,7 +242,7 @@ func TestOrigins(t *testing.T) {
 				if starts != 1 || len(items) != 1 {
 					t.Errorf("killed after write %d: %d starts, and the task %d times", n, starts, len(items))
 				}
-				if got := w.query(t, "SELECT COUNT(*) FROM sleipnir_runs WHERE origin_id = '"+origin+"' AND phase = 'open' AND state = 'queued'"); got[0][0] != int64(1) {
+				if got := w.query(t, "SELECT COUNT(*) FROM sleipnir_runs WHERE origin_id = '"+origin+"' AND phase = 'open' AND state = 'queued'"); fmt.Sprint(got[0][0]) != "1" {
 					t.Errorf("killed after write %d: no worker can take it", n)
 				}
 			}
@@ -259,14 +267,16 @@ func TestOrigins(t *testing.T) {
 		origin := ids.New("fir")
 		w.ask(t, key, "PUT", "/origins/"+origin+"/close", "")
 		later := &runs.Table{DB: w.db, Tenant: w.issuer.Tenant, Clock: daysAhead{days: 29}}
-		count := func() any { return w.query(t, "SELECT COUNT(*) FROM sleipnir_origins WHERE id = '"+origin+"'")[0][0] }
+		count := func() string {
+			return fmt.Sprint(w.query(t, "SELECT COUNT(*) FROM sleipnir_origins WHERE id = '"+origin+"'")[0][0])
+		}
 		got(later.Leftover(t.Context()))(t)
-		if count() != int64(1) {
+		if count() != "1" {
 			t.Error("it is gone after 29 days")
 		}
 		later.Clock = daysAhead{days: 31}
 		got(later.Leftover(t.Context()))(t)
-		if count() != int64(0) {
+		if count() != "0" {
 			t.Error("it is there after 31 days")
 		}
 	})
@@ -357,12 +367,12 @@ func (k *killer) create(t *testing.T, w *world, key, origin string) bool {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	k.end = cancel
-	node := strings.TrimRight(w.stack.Var("ODIN_SLEIPNIR_DB_URL"), "/")
+	node := got(url.Parse(w.stack.Var("ODIN_SLEIPNIR_DB_URL")))(t)
 	// The database behind the service, which counts the writes too.
 	between := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		send := func() {
-			req, _ := http.NewRequest(r.Method, node+r.URL.RequestURI(), bytes.NewReader(body))
+			req, _ := http.NewRequest(r.Method, node.Scheme+"://"+node.Host+r.URL.RequestURI(), bytes.NewReader(body))
 			req.Header = r.Header.Clone()
 			res, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -382,8 +392,9 @@ func (k *killer) create(t *testing.T, w *world, key, origin string) bool {
 	}))
 	defer between.Close()
 
-	s := w.inside(t)
-	s.Table = &runs.Table{DB: got(rq.Open(between.URL))(t), Tenant: w.issuer.Tenant, Clock: clock.System{}}
+	s, through := w.inside(t), got(url.Parse(between.URL))(t)
+	through.User = node.User
+	s.Table = &runs.Table{DB: got(rq.Open(through.String()))(t), Tenant: w.issuer.Tenant, Clock: clock.System{}}
 	s.Logs.Objects = func(context.Context) (objstore.Objects, error) { return k, nil }
 	s.Queue, s.Tools, s.Program = nobodyHears{}, tools, "test"
 	s.Defaults = func() api.Defaults {
