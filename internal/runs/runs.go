@@ -47,11 +47,12 @@ type Table struct {
 
 func (t *Table) now() int64 { return t.Clock.Now().UnixMilli() }
 
-// Make writes the row of a run whose log does not exist yet. Nobody sees it before Open.
+// Make writes the row of a run whose log does not exist yet. Nobody sees it before Open. The keeper of the log (Last)
+// knows the run from here on.
 func (t *Table) Make(ctx context.Context, id, user, sealedKey string) error {
 	now := t.now()
-	insert := rq.Stmt{SQL: "INSERT INTO sleipnir_runs (id, user_id, phase, state, data_key, tenant_id, created_at, updated_at)" +
-		" VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, id) DO NOTHING",
+	insert := rq.Stmt{SQL: "INSERT INTO sleipnir_runs (id, user_id, phase, state, data_key, unsafe_seq, tenant_id, created_at, updated_at)" +
+		" VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT(tenant_id, id) DO NOTHING",
 		Args: []any{id, user, beingMade, Queued, sealedKey, t.Tenant, now, now}}
 	_, err := t.DB.Exec(ctx, append([]rq.Stmt{insert}, once.Made(ctx, id)...)...)
 	return err

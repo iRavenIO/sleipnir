@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -42,6 +43,9 @@ import (
 
 // marker stands in every text that only the log of a run may hold.
 const marker = "Ygdrasilswurzel4711"
+
+// modelKey stands for the key of the installation at Huginn.
+const modelKey = "Mimirsbrunnen0815"
 
 // must stops the test at an error.
 func must(t *testing.T, err error) {
@@ -117,9 +121,7 @@ func newWorld(t *testing.T) *world {
 	})
 	entries := w.stack.Cache()
 	w.issuer = testkit.NewIssuer(t, entries, clock.System{})
-	w.objects = got(blob.Open(blob.Config{Endpoint: w.stack.Var("DEV_OBJECT_STORE_ENDPOINT"), Region: w.stack.Var("DEV_OBJECT_STORE_REGION"),
-		Bucket: w.stack.Var("DEV_OBJECT_STORE_BUCKET"), AccessKey: w.stack.Var("DEV_OBJECT_STORE_ACCESS_KEY"),
-		SecretKey: w.stack.Var("DEV_OBJECT_STORE_SECRET_KEY"), Tenant: w.issuer.Tenant, Product: product}))(t)
+	w.objects = w.open(t, w.issuer.Tenant)
 
 	entry := func(key string, v any) {
 		was, found, err := entries.Get(ctx, key)
@@ -142,31 +144,40 @@ func newWorld(t *testing.T) *world {
 		t.Fatalf("%v: %s", err, out)
 	}
 	w.env = append(os.Environ(), "ODIN_NAME="+w.stack.Name().String(), "ODIN_TENANT_ID="+w.issuer.Tenant, "ODIN_BASE_URL="+w.issuer.Base,
-		"ODIN_KEYSERVICE_TOKEN_FILE="+w.tokenFile())
+		"ODIN_KEYSERVICE_TOKEN_FILE="+w.tokenFile(API))
 	for _, name := range []string{"ODIN_SLEIPNIR_DB_URL", "ODIN_CACHE_URL", "ODIN_QUEUE_URL", "ODIN_KEYSERVICE_URL"} {
 		w.env = append(w.env, name+"="+w.stack.Var(name))
 	}
 	return w
 }
 
-// tokenFile has the rights of the service api, and no more.
-func (w *world) tokenFile() string {
-	return filepath.Join(filepath.Dir(w.stack.KeyServiceTokenFile()), "sleipnir-api.token")
+// open gives the objects of a tenant.
+func (w *world) open(t *testing.T, tenant string) *blob.Store {
+	t.Helper()
+	return got(blob.Open(blob.Config{Endpoint: w.stack.Var("DEV_OBJECT_STORE_ENDPOINT"), Region: w.stack.Var("DEV_OBJECT_STORE_REGION"),
+		Bucket: w.stack.Var("DEV_OBJECT_STORE_BUCKET"), AccessKey: w.stack.Var("DEV_OBJECT_STORE_ACCESS_KEY"),
+		SecretKey: w.stack.Var("DEV_OBJECT_STORE_SECRET_KEY"), Tenant: tenant, Product: product}))(t)
+}
+
+// tokenFile has the rights of that service, and no more.
+func (w *world) tokenFile(service string) string {
+	return filepath.Join(filepath.Dir(w.stack.KeyServiceTokenFile()), "sleipnir-"+service+".token")
 }
 
 // values stand in for Odin's config service.
 func (w *world) values(t *testing.T) map[string]any {
 	t.Helper()
 	value := func(v any) map[string]any { return map[string]any{"value": v, "version": 1} }
-	out := map[string]any{objectStore + "path_style": value(true), "sleipnir.model.name": value("a-model"),
+	out := map[string]any{objectStore + "path_style": value(true), "sleipnir.model.name": value("a-model"), "sleipnir.model.door": value("openai_chat"),
 		"sleipnir.tools.servers": value(map[string]string{"closed": "http://127.0.0.1:1/mcp"}), "sleipnir.limits.turns": value(20)}
 	for name, from := range map[string]string{"endpoint": "ENDPOINT", "region": "REGION", "bucket": "BUCKET", "access_key": "ACCESS_KEY"} {
 		out[objectStore+name] = value(w.stack.Var("DEV_OBJECT_STORE_" + from))
 	}
 	root := got(sealer.OpenWithTokenFile(w.stack.Var("ODIN_KEYSERVICE_URL"), w.stack.KeyServiceTokenFile(), w.stack.Name()))(t)
-	const secret = objectStore + "secret_key"
-	sealed := got(root.Seal(context.Background(), "odin-sleipnir-settings", []byte(w.stack.Var("DEV_OBJECT_STORE_SECRET_KEY")), "settings/"+secret))(t)
-	out[secret] = value(map[string]string{"sealed": sealed})
+	for name, secret := range map[string]string{objectStore + "secret_key": w.stack.Var("DEV_OBJECT_STORE_SECRET_KEY"), "sleipnir.model.key": modelKey} {
+		sealed := got(root.Seal(context.Background(), "odin-sleipnir-settings", []byte(secret), "settings/"+name))(t)
+		out[name] = value(map[string]string{"sealed": sealed})
+	}
 	return out
 }
 
@@ -181,8 +192,8 @@ func (w *world) migrate(t *testing.T) string {
 	return string(out)
 }
 
-// start runs the service until the test ends and waits until it is ready.
-func (w *world) start(t *testing.T) {
+// service runs a part of the service until the test ends, waits until it is ready and gives its address.
+func (w *world) service(t *testing.T, name string, env []string) string {
 	t.Helper()
 	free := func() string {
 		l := got(net.Listen("tcp", "127.0.0.1:0"))(t)
@@ -190,8 +201,8 @@ func (w *world) start(t *testing.T) {
 		return l.Addr().String()
 	}
 	public, internal := free(), free()
-	cmd := exec.Command(w.program, "api")
-	cmd.Env = append(w.env, "ODIN_HTTP_ADDR="+public, "ODIN_INTERNAL_ADDR="+internal)
+	cmd := exec.Command(w.program, name)
+	cmd.Env = append(slices.Clone(env), "ODIN_HTTP_ADDR="+public, "ODIN_INTERNAL_ADDR="+internal)
 	cmd.Stdout, cmd.Stderr = w.out, w.out
 	must(t, cmd.Start())
 	ended := make(chan error, 1)
@@ -208,13 +219,12 @@ func (w *world) start(t *testing.T) {
 			t.Error("the service does not end")
 		}
 	})
-	w.base = "http://" + public
 	for until := time.Now().Add(40 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		a, err := http.Get("http://" + internal + "/readyz")
 		if err == nil {
 			_ = a.Body.Close()
 			if a.StatusCode == http.StatusOK {
-				return
+				return "http://" + public
 			}
 		}
 		if time.Now().After(until) {
@@ -223,10 +233,15 @@ func (w *world) start(t *testing.T) {
 	}
 }
 
-// ask sends a request and gives the status and the answer.
 func (w *world) ask(t *testing.T, token, method, path, body string, header ...string) (int, map[string]any) {
 	t.Helper()
-	r := got(http.NewRequestWithContext(t.Context(), method, w.base+"/sleipnir/v1"+path, strings.NewReader(body)))(t)
+	return ask(t, w.base, token, method, path, body, header...)
+}
+
+// ask sends a request and gives the status and the answer.
+func ask(t *testing.T, base, token, method, path, body string, header ...string) (int, map[string]any) {
+	t.Helper()
+	r := got(http.NewRequestWithContext(t.Context(), method, base+"/sleipnir/v1"+path, strings.NewReader(body)))(t)
 	r.Header.Set("Authorization", "Bearer "+token)
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
@@ -269,7 +284,7 @@ func (w *world) stored(t *testing.T, run string) (out []string) {
 // inside is the service without its program, on the same stores.
 func (w *world) inside(t *testing.T) *api.Service {
 	t.Helper()
-	keys := got(sealer.OpenWithTokenFile(w.stack.Var("ODIN_KEYSERVICE_URL"), w.tokenFile(), w.stack.Name()))(t)
+	keys := got(sealer.OpenWithTokenFile(w.stack.Var("ODIN_KEYSERVICE_URL"), w.tokenFile(API), w.stack.Name()))(t)
 	return &api.Service{
 		Table: &runs.Table{DB: w.db, Tenant: w.issuer.Tenant, Clock: clock.System{}},
 		Logs:  &runs.Logs{Objects: func(context.Context) (objstore.Objects, error) { return w.objects, nil }, Keys: keys, Tenant: w.issuer.Tenant},
@@ -285,7 +300,7 @@ func TestService(t *testing.T) {
 	if after := w.query(t, "SELECT number FROM sleipnir_schema_migration"); len(after) != len(before) || len(after) == 0 {
 		t.Errorf("a second migrate: %v, then %v", before, after)
 	}
-	w.start(t)
+	w.base = w.service(t, API, w.env)
 	nc := got(nats.Connect(w.stack.Var("ODIN_QUEUE_URL")))(t)
 	t.Cleanup(nc.Close)
 	var heard sync.Map

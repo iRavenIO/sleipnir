@@ -1,0 +1,129 @@
+package runs
+
+import (
+	"context"
+	"time"
+
+	"github.com/iRavenIO/odin/pkg/errs"
+	"github.com/iRavenIO/odin/pkg/rq"
+
+	"github.com/iRavenIO/sleipnir/log"
+)
+
+// What a worker reads and writes.
+
+var _ log.HeadKeeper = (*Table)(nil)
+
+func (t *Table) ids(ctx context.Context, where string, args ...any) ([]string, error) {
+	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id FROM sleipnir_runs WHERE tenant_id = ? AND phase = ? AND " + where +
+		" ORDER BY id LIMIT ?", Args: append([]any{t.Tenant, open}, args...)})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// Due gives runs that wait for a worker, the oldest first.
+func (t *Table) Due(ctx context.Context, limit int) ([]string, error) {
+	return t.ids(ctx, "state IN (?, ?) AND due_at <= ?", Queued, Waiting, t.now(), limit)
+}
+
+// Begun gives runs that a worker has taken, by their ids, from the one after the id after. Some may have lost their
+// worker.
+func (t *Table) Begun(ctx context.Context, after string, limit int) ([]string, error) {
+	return t.ids(ctx, "state = ? AND id > ?", Running, after, limit)
+}
+
+// Taken is what a worker needs of a run that it took.
+type Taken struct {
+	User, Key string
+	// RestoredBefore is the time that an administrator gave with Restored.
+	RestoredBefore time.Time
+}
+
+// Take gives a run to a holder, also one that another worker had. The caller has its lease. ok is false for a run that
+// has ended or is gone.
+func (t *Table) Take(ctx context.Context, id, holder string) (got Taken, ok bool, err error) {
+	if _, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, holder = ?, due_at = 0, updated_at = ?" +
+		" WHERE tenant_id = ? AND id = ? AND phase = ? AND state IN (?, ?, ?)",
+		Args: []any{Running, holder, t.now(), t.Tenant, id, open, Queued, Waiting, Running}}); err != nil {
+		return got, false, err
+	}
+	// Not the number of rows, as in Open.
+	var restored int64
+	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT user_id, data_key," +
+		" COALESCE((SELECT restored_at FROM sleipnir_restored WHERE tenant_id = r.tenant_id), 0)" +
+		" FROM sleipnir_runs r WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ?",
+		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &restored)
+	if errs.Is(err, "not_found") {
+		return got, false, nil
+	}
+	if restored > 0 {
+		got.RestoredBefore = time.UnixMilli(restored)
+	}
+	return got, err == nil, err
+}
+
+// Outcome is how a holder leaves a run.
+type Outcome struct {
+	State, Cause string
+	// Due is when a worker may take the run again. Zero is at once.
+	Due                         time.Time
+	Turns, ModelCalls, ToolUses int
+}
+
+// Settle writes the outcome, if the run still belongs to the holder. It can be called again after an error.
+func (t *Table) Settle(ctx context.Context, id, holder string, o Outcome) error {
+	now := t.now()
+	var due, ended int64
+	if !o.Due.IsZero() {
+		due = o.Due.UnixMilli()
+	}
+	if o.State == Ended {
+		ended = now
+	}
+	// A run that was given back before its log could be read has no counts to tell.
+	_, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = ?, due_at = ?, ended_at = ?, updated_at = ?, holder = ''," +
+		" turns = MAX(turns, ?), model_calls = MAX(model_calls, ?), tool_calls = MAX(tool_calls, ?)" +
+		" WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ?",
+		Args: []any{o.State, o.Cause, due, ended, now, o.Turns, o.ModelCalls, o.ToolUses, t.Tenant, id, open, Running, holder}})
+	return err
+}
+
+// Note raises the number that is kept of the log of a run. While the database is away it fails, and then no call runs
+// that must not run twice.
+func (t *Table) Note(ctx context.Context, run string, seq uint64) error {
+	_, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET unsafe_seq = ? WHERE tenant_id = ? AND id = ?" +
+		" AND (unsafe_seq IS NULL OR unsafe_seq < ?)", Args: []any{int64(seq), t.Tenant, run, int64(seq)}})
+	return err
+}
+
+// Last gives the number that is kept.
+func (t *Table) Last(ctx context.Context, run string) (uint64, bool, error) {
+	var seq *int64
+	err := t.DB.QueryOne(ctx, rq.Strong, rq.Stmt{SQL: "SELECT unsafe_seq FROM sleipnir_runs WHERE tenant_id = ? AND id = ?",
+		Args: []any{t.Tenant, run}}, &seq)
+	if err != nil || seq == nil {
+		if errs.Is(err, "not_found") {
+			err = nil
+		}
+		return 0, false, err
+	}
+	return uint64(*seq), true, nil
+}
+
+// Restored says that the stores were put back from a copy at this time. An earlier time than the one that is kept changes
+// nothing.
+func (t *Table) Restored(ctx context.Context, at time.Time) error {
+	_, err := t.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO sleipnir_restored (tenant_id, restored_at) VALUES (?, ?)" +
+		" ON CONFLICT(tenant_id) DO UPDATE SET restored_at = MAX(restored_at, excluded.restored_at)", Args: []any{t.Tenant, at.UnixMilli()}})
+	return err
+}

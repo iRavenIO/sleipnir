@@ -16,11 +16,13 @@ var Migrations embed.FS
 const (
 	SettingModel      = "sleipnir.model.name"
 	SettingDoor       = "sleipnir.model.door"
+	SettingKey        = "sleipnir.model.key"
 	SettingWindow     = "sleipnir.model.window"
 	SettingServers    = "sleipnir.tools.servers"
 	SettingTurns      = "sleipnir.limits.turns"
 	SettingMinutes    = "sleipnir.limits.minutes"
 	SettingModelCalls = "sleipnir.limits.model_calls"
+	SettingMaxRuns    = "sleipnir.work.max_runs"
 )
 
 // Settings declares the settings of the service.
@@ -33,6 +35,8 @@ func Settings() *settings.Set {
 		{Name: SettingModel, Type: "text", Default: "", WriteRole: "admin"},
 		{Name: SettingDoor, Type: "text", Default: "anthropic_messages", WriteRole: "admin",
 			Allowed: []string{"anthropic_messages", "openai_responses", "openai_chat"}},
+		// The key of the installation at Huginn. Only a worker uses it.
+		{Name: SettingKey, Type: "secret", WriteRole: "admin"},
 		// How many tokens the model can hold. With 0 a run is never made shorter.
 		number(SettingWindow, 0, 0, 10_000_000),
 		// The MCP servers that a run may name: the name of each, with its address.
@@ -41,5 +45,7 @@ func Settings() *settings.Set {
 		number(SettingTurns, 50, 1, 50),
 		number(SettingMinutes, 30, 1, 30),
 		number(SettingModelCalls, 300, 1, 300),
+		// How many runs one copy of the worker holds.
+		number(SettingMaxRuns, 200, 1, 10_000),
 	}).Needs("object_store")
 }

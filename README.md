@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. It works with files in a folder. The command `sleipnir run` is one run in one process. `sleipnir api` makes runs for a portal, which no worker takes yet. The rest of this page says what Sleipnir is going to do.
+**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. It works with files in a folder. The command `sleipnir run` is one run in one process. `sleipnir api` makes runs for a portal, and `sleipnir work` takes their turns. The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -173,7 +173,7 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 
 ## The service
 
-`sleipnir api` is the part of Odin that makes runs for a portal and shows them. A run is made and waits. **No worker takes it yet**: that comes with [issue 15](https://github.com/iRavenIO/sleipnir/issues/15).
+`sleipnir api` is the part of Odin that makes runs for a portal and shows them. `sleipnir work` takes the runs and goes on with them until they end or wait for a person. Nobody can answer a question over the service yet: that comes with [issue 18](https://github.com/iRavenIO/sleipnir/issues/18), and until then a question gets a no when its time is over.
 
 | Route | Does |
 |---|---|
@@ -190,6 +190,30 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 - **The task stands in the log and nowhere else**: in no column, no line of the service and no message. Each run has a key of its own, which the key service seals. Whoever has only the object store reads nothing.
 - **What breaks off is finished.** The same request sent again goes on with the run that it made. A create that nobody repeats is removed after an hour, and a removal is carried on every 10 minutes.
 
+### The workers
+
+- **Any number of copies can run.** Each takes the runs that wait, up to `sleipnir.work.max_runs`. It hears of a new run at once, and looks by itself every 10 seconds, so a lost message costs no more than that.
+- **A run has one holder**, by a lease of 30 seconds in the cache. When a worker dies, another one goes on with its runs after that time. When two believe that they hold one run, the log refuses the second, and it stops.
+- **A run that waits for a person holds no worker.**
+- **A worker that is stopped gives its runs back**, and the next one goes on at once.
+
+| Away | What happens |
+|---|---|
+| The object store | No entry can be written, so no tool starts. The holder tries for 5 minutes and then gives the run up. Another try follows a minute later |
+| The cache | A worker keeps its runs and takes no new one |
+| The queue | A run starts up to 10 seconds later |
+| The database | Runs go on. **A call that must not run twice is not run**, because nobody can note that it starts. It closes with an error that the model sees. Calls that only read go on |
+
+### After a backup was put back
+
+The database keeps, for each run, how far its log had come before a call that must not run twice. So the service sees by itself when the object store alone was put back to an older copy. When the database was put back too, nothing can see it, and you have to say so before the workers start:
+
+```sh
+sleipnir restored --before now
+```
+
+A run whose newest entry is older than that time then ends with `older_copy`, and none of its calls runs. A message to it goes on all the same.
+
 ### Start it
 
 It needs the stores of Odin and reads from the environment: `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_SLEIPNIR_DB_URL`, `ODIN_CACHE_URL`, `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL` and `ODIN_KEYSERVICE_ROLE`. Run `sleipnir migrate` first, and again with each new version. Requests come in at port 8080. Port 8081 is for the installation: `/readyz`, `/healthz` and `/metrics`.
@@ -199,6 +223,8 @@ An administrator then chooses a model in Odin's settings. Until then a create is
 | Setting | Holds | Without it |
 |---|---|---|
 | `sleipnir.model.name`, `.door`, `.window` | the model, its interface, and how many tokens it can hold | no run is made |
+| `sleipnir.model.key` | the key of the installation at Huginn, sealed | the runs wait |
+| `sleipnir.work.max_runs` | how many runs one copy of the worker holds | 200 |
 | `sleipnir.tools.servers` | the MCP servers that a run may name, each with its address | a run has no tool but the built-in ones |
 | `sleipnir.limits.turns`, `.minutes`, `.model_calls` | the most that a run can have | 50, 30 and 300 |
 

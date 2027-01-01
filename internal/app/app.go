@@ -50,8 +50,9 @@ const (
 	// Migrate is the command that brings the tables up to date.
 	Migrate = "migrate"
 
-	// API is the service that answers requests.
-	API = "api"
+	// API is the service that answers requests, Work the one that holds runs.
+	API  = "api"
+	Work = "work"
 
 	checkEvery = 5 * time.Second
 	drainFor   = 5 * time.Second
@@ -59,7 +60,7 @@ const (
 )
 
 // Services are the run modes of the program.
-var Services = []string{API}
+var Services = []string{API, Work}
 
 // ErrRefused says that the installed release does not let this one start.
 var ErrRefused = errors.New("the installed release refuses this one")
@@ -179,6 +180,20 @@ func (p *program) close() {
 
 // Run does what the first argument of the program names: a service until ctx ends, or `migrate`.
 func Run(ctx context.Context, command string) error {
+	return run(ctx, command, func(p *program) error {
+		if command == Migrate {
+			return p.migrate(ctx)
+		}
+		return p.serve(ctx)
+	})
+}
+
+// Restored tells the workers that the stores were put back from a copy at this time.
+func Restored(ctx context.Context, at time.Time) error {
+	return run(ctx, "restored", func(p *program) error { return p.table().Restored(ctx, at) })
+}
+
+func run(ctx context.Context, command string, do func(p *program) error) error {
 	b, err := readBoot(os.Getenv)
 	if err != nil {
 		return err
@@ -196,10 +211,7 @@ func Run(ctx context.Context, command string) error {
 	if err := version.CheckStart(state.Version, state.UpgradingTo); err != nil {
 		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
-	if command == Migrate {
-		return p.migrate(ctx)
-	}
-	return p.serve(ctx)
+	return do(p)
 }
 
 // migrate makes the tables and the streams of the queue. What is there stays.
@@ -224,11 +236,19 @@ func (p *program) ready(ctx context.Context) bool {
 	return p.settings.Ready() && p.tablesReady(ctx) && p.cache.Ping(ctx) == nil && p.queue.Ping(ctx) == nil && p.objects.ready(ctx)
 }
 
+func (p *program) table() *runs.Table {
+	return &runs.Table{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
+}
+
+func (p *program) logs() *runs.Logs {
+	return &runs.Logs{Objects: p.objects.get, Keys: p.sealer, Tenant: p.tenant}
+}
+
 // newService makes what the routes need.
 func (p *program) newService() *service.Service {
 	return &service.Service{
-		Table:    &runs.Table{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Logs:     &runs.Logs{Objects: p.objects.get, Keys: p.sealer, Tenant: p.tenant},
+		Table:    p.table(),
+		Logs:     p.logs(),
 		Keys:     p.keys,
 		Queue:    p.queue,
 		Defaults: p.defaults,
@@ -257,9 +277,13 @@ func tools(ctx context.Context, servers map[string]string) ([]tool.Tool, error) 
 	if len(list) == 0 {
 		return nil, nil
 	}
-	return mcp.Open(ctx, list, mcp.Options{Client: (&dial.Dialer{}).Client(), Reads: (&policy.Policy{}).Reads,
+	return mcp.Open(ctx, list, options(ctx))
+}
+
+func options(ctx context.Context) mcp.Options {
+	return mcp.Options{Client: (&dial.Dialer{}).Client(), Reads: (&policy.Policy{}).Reads,
 		// The text can hold anything that the server says.
-		Report: func(string) { logx.Event(ctx, "run.tool_left_out") }})
+		Report: func(string) { logx.Event(ctx, "run.tool_left_out") }}
 }
 
 // router registers the routes of the service.
@@ -289,7 +313,7 @@ func health(next http.Handler, ready func() bool) http.Handler {
 	return mux
 }
 
-// serve answers on both ports until ctx ends, then drains.
+// serve answers on its ports until ctx ends, then drains.
 func (p *program) serve(ctx context.Context) error {
 	// Background work outlives ctx: it is stopped only after the running requests have ended.
 	background, stopBackground := context.WithCancel(context.WithoutCancel(ctx))
@@ -315,13 +339,8 @@ func (p *program) serve(ctx context.Context) error {
 			logx.Event(ctx, "service.ready")
 		}
 	}
-	s := p.newService()
-	work.Go(func() { s.Keep(background) })
-	work.Go(func() { p.keys.Run(background) })
-	rt := p.router(s)
 	metrics := &httpx.Metrics{}
 	internal := http.NewServeMux()
-	internal.Handle("/", metrics.Count(rt.Internal()))
 	internal.Handle("GET /metrics", metrics)
 	failed := make(chan error, 2)
 	var servers []*http.Server
@@ -344,8 +363,24 @@ func (p *program) serve(ctx context.Context) error {
 		})
 		return nil
 	}
-	if err := listen(p.httpAddr, metrics.Count(rt.Public())); err != nil {
-		return err
+	if p.service == Work {
+		w := p.newWorker()
+		// Each run is given back when ctx ends, and not only after the drain.
+		work.Go(func() {
+			for !ready.Load() && ctx.Err() == nil {
+				time.Sleep(100 * time.Millisecond)
+			}
+			w.Run(ctx)
+		})
+	} else {
+		s := p.newService()
+		work.Go(func() { s.Keep(background) })
+		work.Go(func() { p.keys.Run(background) })
+		rt := p.router(s)
+		internal.Handle("/", metrics.Count(rt.Internal()))
+		if err := listen(p.httpAddr, metrics.Count(rt.Public())); err != nil {
+			return err
+		}
 	}
 	if err := listen(p.internalAddr, health(internal, serving)); err != nil {
 		return err
