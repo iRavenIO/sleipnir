@@ -29,6 +29,9 @@ type Config struct {
 	// be at Door.
 	Doors func(name string) (door.Door, error)
 	Tools []tool.Tool
+	// Subs opens the log of a subagent, and makes an empty one if there is none. If the store has a method Close, it is
+	// called when the subagent has ended. Without Subs there is no tool agent.
+	Subs func(ctx context.Context, run string) (log.Store, error)
 	// Policy says what the run may do. Its zero value allows no model, and no tool without a question.
 	Policy policy.Policy
 	// Points are where this program has a say of its own.
@@ -49,6 +52,8 @@ type Config struct {
 	Report func(text string)
 	// Now is time.Now unless a test sets it. It is called from several goroutines.
 	Now func() time.Time
+
+	parent *Run // the run that this one is a subagent of
 }
 
 // Create says what a new run is. All of it goes into the log.
@@ -76,19 +81,23 @@ type Create struct {
 // Run is a run that this process holds. It keeps the entries in memory and never reads the log again. Its methods must
 // not be called from several goroutines at once, but for Look and Leave.
 type Run struct {
-	cfg    Config
-	id     string
-	now    log.Model // the model that the run asks now
-	door   door.Door
-	person bool
-	left   atomic.Bool // the person has gone
-	doubts bool        // the log is not trusted
-	upTo   uint64      // how much of the log is not trusted
-	limits log.Limits
-	list   []tool.Tool // the built-in tools, then those of the caller
-	look   chan struct{}
-	wake   chan struct{}   // like look, for a run that waits for an answer
-	told   map[string]bool // the questions of which the Asker has heard
+	cfg      Config
+	id       string
+	now      log.Model // the model that the run asks now
+	door     door.Door
+	person   bool
+	left     atomic.Bool // the person has gone
+	doubts   bool        // the log is not trusted
+	upTo     uint64      // how much of the log is not trusted
+	limits   log.Limits
+	tree     *tree
+	depth    int           // how many runs stand above this one
+	lent     chan struct{} // the slot of this subagent while it waits for one of its own. nil for a root
+	restored time.Time     // ResumeOptions.RestoredBefore
+	list     []tool.Tool   // the built-in tools, then those of the caller
+	look     chan struct{}
+	wake     chan struct{}   // like look, for a run that waits for an answer
+	told     map[string]bool // the questions of which the Asker has heard
 	// unreadable are the items of the inbox that were reported.
 	unreadable map[string]bool
 	tools      map[string]knownTool
@@ -125,7 +134,16 @@ func newRun(cfg Config, id string) (*Run, error) {
 		cfg.Report = func(string) {}
 	}
 	r := &Run{cfg: cfg, id: id, door: cfg.Door, tools: map[string]knownTool{}, unreadable: map[string]bool{}, look: make(chan struct{}, 1), wake: make(chan struct{}, 1), told: map[string]bool{}, items: map[string]bool{}, read: cfg.Now().Round(0)}
-	r.list = append([]tool.Tool{tool.ReadResult{Get: r.readRef}, tool.Ask{Answer: r.contentAnswer}}, cfg.Tools...)
+	if cfg.parent != nil {
+		r.tree, r.lent = cfg.parent.tree, make(chan struct{}, 1)
+	} else {
+		r.tree = &tree{root: r, slots: make(chan struct{}, cfg.Policy.Subagents.Most())}
+	}
+	r.list = []tool.Tool{tool.ReadResult{Get: r.readRef}, tool.Ask{Answer: r.contentAnswer}}
+	if cfg.Subs != nil {
+		r.list = append(r.list, tool.Agent{})
+	}
+	r.list = append(r.list, cfg.Tools...)
 	for _, t := range r.list {
 		name, effect := t.Name(), t.Effect()
 		_, twice := r.tools[name]
@@ -173,6 +191,9 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 		return nil, err
 	}
 	c.Limits = r.lower(c.Limits)
+	if c.Parent != nil {
+		r.depth = c.Parent.Depth
+	}
 	if c.Window != 0 && c.Window < minWindow {
 		return nil, fmt.Errorf("loop: a run needs a window of at least %d tokens, not %d", minWindow, c.Window)
 	}

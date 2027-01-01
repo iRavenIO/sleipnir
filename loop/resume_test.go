@@ -32,6 +32,7 @@ type world struct {
 	policy policy.Policy
 	asker  Asker
 	anew   *Anew
+	family *family // the disks of subagents. nil for a run without them
 }
 
 // allowing is a policy that lets the models of the tests and the given tools through.
@@ -69,7 +70,11 @@ func newWorld(t *testing.T, answers []fake.Step, tools ...tool.Tool) *world {
 }
 
 func (w *world) config(store log.Store) Config {
-	return Config{Store: store, Keeper: w.keeper, Door: w.model, Tools: w.tools, Program: "0.0.0", MaxTokens: 100, Now: w.now, Policy: w.policy, Asker: w.asker}
+	cfg := Config{Store: store, Keeper: w.keeper, Door: w.model, Tools: w.tools, Program: "0.0.0", MaxTokens: 100, Now: w.now, Policy: w.policy, Asker: w.asker}
+	if w.family != nil {
+		cfg.Subs = w.family.opener(store.(*crashtest.Store))
+	}
+	return cfg
 }
 
 func (w *world) start(store log.Store) (*Run, error) {
@@ -662,7 +667,7 @@ func TestAProcessThatSlept(t *testing.T) {
 				if resume.Slept != 3610 || len(resume.Open) != 0 || send.Runs() != 1 {
 					t.Errorf("slept %d seconds, open %v, %d runs", resume.Slept, resume.Open, send.Runs())
 				}
-				if n := r.resumes(); n != 0 {
+				if n := r.resumes(time.Time{}); n != 0 {
 					t.Errorf("it counts %d take-ups", n)
 				}
 			})

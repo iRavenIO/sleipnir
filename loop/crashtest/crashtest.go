@@ -34,11 +34,20 @@ func (d *Disk) Cut(n int) {
 // Open gives a store on the disk. It dies at the write with the number at, counted from 1, or never when at is 0. A
 // write is an append, a blob, an item, or an item taken out. The write that kills is lost, or, if kept is set, it is
 // done and only its caller does not hear of it.
-func (d *Disk) Open(at int, kept bool) *Store { return &Store{disk: d, at: at, kept: kept} }
+func (d *Disk) Open(at int, kept bool) *Store { return &Store{d, &fate{at: at, kept: kept}} }
+
+// Also gives a store on another disk in the same program. Their writes are counted together, and both die at once.
+func (s *Store) Also(d *Disk) *Store { return &Store{d, s.fate} }
 
 // Store is a log.Store.
 type Store struct {
-	disk   *Disk
+	disk *Disk
+	*fate
+}
+
+// fate is the life of one program.
+type fate struct {
+	mu     sync.Mutex
 	at     int
 	kept   bool
 	writes int
@@ -46,14 +55,16 @@ type Store struct {
 
 // Dead says whether the store has died.
 func (s *Store) Dead() bool {
-	s.disk.mu.Lock()
-	defer s.disk.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.dead()
 }
 
-func (s *Store) dead() bool { return s.at > 0 && s.writes >= s.at }
+func (f *fate) dead() bool { return f.at > 0 && f.writes >= f.at }
 
 func (s *Store) write(do func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.disk.mu.Lock()
 	defer s.disk.mu.Unlock()
 	if s.dead() {
@@ -70,6 +81,8 @@ func (s *Store) write(do func() error) error {
 }
 
 func (s *Store) read(do func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.disk.mu.Lock()
 	defer s.disk.mu.Unlock()
 	if s.dead() {

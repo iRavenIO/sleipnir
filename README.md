@@ -240,6 +240,8 @@ The policy decides about each call by the name of the tool, in this order:
 | `agent.limits.turns`, `.minutes`, `.model_calls` | Of these and the limits of the caller the lower one holds |
 | `agent.limits.inner_calls` | How many calls one call can make: 200 unless it says otherwise |
 | `agent.script` | Whether the model may run a program that calls the tools. `false`, the default, is the stricter value |
+| `agent.subagents.depth` | 1, the default, lets a run have subagents. 2, the most, lets those have some too |
+| `agent.subagents.max` | How many subagents work at once below one run: 4, which is also the most, unless it says less |
 | `agent.ask.timeout_minutes`, `agent.ask.max` | How long a question waits, and how many a run may ask: 60 and 20 |
 | `agent.fetch.allow` | The hosts with paths that `fetch` may read without a question |
 | `agent.tainted` | What becomes of outward calls once text from outside has entered the run: `ask` (the default), `deny` or `allow` |
@@ -337,6 +339,20 @@ The same task with and without the tool, with a model that plays a script: find 
 A real model writes longer programs and may ask for several files at once. For two or three calls a program does not pay.
 
 `go.starlark.net` (BSD-3-Clause) is the interpreter in Go, from the authors of Bazel, where the language comes from. It is a dependency because a language of our own would be one that no model knows.
+
+## A subagent
+
+With the tool `agent` a model gives a part of its work to another run with a fresh context. It names a task, and the tools that the subagent gets if that is not all of them. The last answer of the subagent is the result. In Go the tool is there if `Config.Subs` can open the log of a subagent. The command keeps those logs beside that of the run.
+
+- **A subagent is a run with a log of its own.** Its id comes from the id of the run above it and the number of the `tool_start` that asked for it. So the same call after a crash finds the same subagent and goes on with it.
+- **The call needs a rule or a yes,** as with any tool. `agent.tools.deny` takes the tool away.
+- **The rules are the same** for each call that a subagent makes. But it asks nobody: what would need a yes is denied, and the result says that the run above can make the call.
+- **The limits are those of the whole tree.** Model calls and running time are taken from the first run. Turns are each run's own.
+- **The mark goes both ways.** A subagent of a marked run begins with a mark, and the result of a marked subagent marks the run that reads it.
+- **A stop or an interrupt ends every subagent at work.** When the program stops in order or the computer has slept, the call stays open, and the run goes on with the same subagent later.
+- **Work in a subagent counts as progress,** so crashes during its long work do not end the run above with `resume_loop`.
+
+Subagents that work at once share the folder. Nothing keeps two of them from changing the same file, so the tasks have to be apart. `sleipnir undo` puts back the files of one log, and each subagent has its own.
 
 ## Files
 

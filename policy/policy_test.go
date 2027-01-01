@@ -94,3 +94,15 @@ func TestTheOtherKeys(t *testing.T) {
 		}
 	}
 }
+
+// A lower number is the stricter one, and nothing allows more than the most.
+func TestSubagents(t *testing.T) {
+	for _, c := range []struct {
+		s           Subagents
+		depth, most int
+	}{{Subagents{}, 1, 4}, {Subagents{1, 1}, 1, 1}, {Subagents{2, 3}, 2, 3}, {Subagents{9, 9}, 2, 4}} {
+		if c.s.Deepest() != c.depth || c.s.Most() != c.most {
+			t.Errorf("%+v gives %d and %d", c.s, c.s.Deepest(), c.s.Most())
+		}
+	}
+}

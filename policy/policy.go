@@ -9,6 +9,11 @@ const (
 	defaultTimeout = 60
 	defaultMax     = 20
 	defaultInner   = 200
+
+	defaultDepth = 1
+	// MostDepth and MostSubagents are the most that agent.subagents can allow.
+	MostDepth     = 2
+	MostSubagents = 4
 )
 
 // Policy is what holds for one run. The caller gives it merged and checked. The zero value is the strict one: it allows
@@ -21,6 +26,7 @@ type Policy struct {
 	Model     Model
 	Limits    Limits
 	Questions Questions
+	Subagents Subagents
 	Script    bool     // agent.script: whether the model may run a program that calls the tools. false is the stricter value
 	Tainted   Decision // agent.tainted: what becomes of outward calls once text from outside has entered the run. Empty is Ask
 }
@@ -64,6 +70,28 @@ func (l Limits) Inner() int {
 		return defaultInner
 	}
 	return l.InnerCalls
+}
+
+// Subagents are agent.subagents. In both the lower number is the stricter one.
+type Subagents struct {
+	Depth int // agent.subagents.depth: 1 lets a run have subagents, and 2 lets those have some too. 0 is 1
+	Max   int // agent.subagents.max: how many work at once below one run. 0 is 4
+}
+
+// Deepest is how many runs can stand below each other under the first one.
+func (s Subagents) Deepest() int {
+	if s.Depth == 0 {
+		return defaultDepth
+	}
+	return min(s.Depth, MostDepth)
+}
+
+// Most is how many subagents work at once.
+func (s Subagents) Most() int {
+	if s.Max == 0 {
+		return MostSubagents
+	}
+	return min(s.Max, MostSubagents)
 }
 
 // Questions says how a run may ask the person.

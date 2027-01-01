@@ -79,7 +79,9 @@ func (r *Run) Go(ctx context.Context) (*log.End, error) {
 
 // leave closes what is open when the caller has ended the context. The run itself does not end.
 func (r *Run) leave(ctx context.Context, err error) error {
-	if err := r.closeCalls(ctx, lastAnswer(r.entries), textStopped); err != nil {
+	last := lastAnswer(r.entries)
+	last.keepAgents = true // whoever takes the run up goes on with them
+	if err := r.closeCalls(ctx, last, textStopped); err != nil {
 		return err
 	}
 	// The next holder cannot know of a sleep that is not in the log, and would take it for running time.
@@ -103,6 +105,9 @@ func (r *Run) steps(ctx context.Context) error {
 			case last.body.Stop != log.StopTools:
 				err = r.skipAll(ctx, last)
 			case waits:
+				if err := r.endAgents(ctx, last); err != nil {
+					return err
+				}
 				err = r.closeCalls(ctx, last, textStopped)
 			default:
 				err = r.runCalls(ctx, last)
@@ -291,7 +296,7 @@ func (r *Run) request(ctx context.Context) (*door.Request, error) {
 
 // ask sends a request and keeps the answer.
 func (r *Run) ask(ctx context.Context, req *door.Request) error {
-	if _, err := r.append(ctx, &log.ModelStart{Call: r.calls + 1}); err != nil {
+	if err := r.beginAsk(ctx); err != nil {
 		return err
 	}
 	a, err := r.door.Call(ctx, req, door.Options{Model: r.now.Model, MaxTokens: r.cfg.MaxTokens}, r.cfg.Emit)
@@ -370,8 +375,8 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 				}
 			}
 		}
-		read := t.effect == log.EffectRead
-		if read {
+		beside := known && t.isBeside()
+		if beside {
 			slots <- struct{}{}
 		} else {
 			wg.Wait()
@@ -387,7 +392,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 				if err := r.settle(ctx, t, start, b.Args); err != nil {
 					return err
 				}
-				if read {
+				if beside {
 					<-slots
 				}
 				continue
@@ -415,7 +420,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 			if err := r.skip(ctx, ref, text); err != nil {
 				return err
 			}
-			if read {
+			if beside {
 				<-slots
 			}
 			continue
@@ -431,7 +436,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 			if err := r.deny(ctx, ref, denied); err != nil {
 				return err
 			}
-			if read {
+			if beside {
 				<-slots
 			}
 			continue
@@ -451,9 +456,10 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 	return ctx.Err()
 }
 
-// launch runs a call of the class read beside the others, on the slot that it holds, and any other call alone.
+// launch runs a call that only reads, or one of a subagent, beside the others on the slot that it holds, and any other
+// call alone.
 func (r *Run) launch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}, t knownTool, seq uint64, start *log.ToolStart, args string) {
-	if t.effect != log.EffectRead {
+	if !t.isBeside() {
 		r.runCall(ctx, t, seq, start, args)
 		return
 	}
@@ -510,6 +516,10 @@ func (r *Run) prepare(ctx context.Context, t knownTool, args string) (plan tool.
 func (r *Run) runCall(ctx context.Context, t knownTool, seq uint64, start *log.ToolStart, args string) {
 	if t.effect != log.EffectRead && r.cfg.Keeper.Note(context.WithoutCancel(ctx), r.id, seq) != nil {
 		_, _ = r.append(ctx, &log.ToolEnd{Start: seq, Outcome: log.OutcomeError, Text: textNoNote})
+		return
+	}
+	if isAgent(t.Tool) {
+		r.runAgent(ctx, seq, args)
 		return
 	}
 	outcome, result := r.try(ctx, t, r.callOf(seq, start, args))
