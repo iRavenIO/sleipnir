@@ -145,6 +145,10 @@ func (r *Run) next() error {
 		switch body := e.Body.(type) {
 		case *log.User:
 			return r.mayAsk()
+		case *log.Compact:
+			if body.Reset {
+				return r.mayAsk()
+			}
 		case *log.Signal:
 			return &endError{CausePerson}
 		case *log.Assistant:
@@ -193,6 +197,12 @@ func (r *Run) takeItems(ctx context.Context) error {
 			switch answer := body.(type) {
 			case *log.User:
 				err = r.accept(ctx)
+			case *log.Compact:
+				err = r.accept(ctx)
+				answer.From, answer.To = 2, uint64(len(r.entries))
+				if answer.To < 2 { // nothing was said yet
+					body = &log.User{Text: answer.Summary, Item: answer.Item}
+				}
 			case *log.Signal:
 				if r.Ended() != nil {
 					body = nil // there is nothing to stop
@@ -227,6 +237,10 @@ func (r *Run) obeyStop(ctx context.Context) error {
 		switch body := e.Body.(type) {
 		case *log.End, *log.User:
 			return nil
+		case *log.Compact:
+			if body.Reset {
+				return nil
+			}
 		case *log.Signal:
 			if body.Signal == log.SignalStop {
 				return r.end(ctx, CausePerson, textEnded)

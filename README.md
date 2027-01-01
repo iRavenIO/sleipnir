@@ -312,6 +312,10 @@ In a window under 106,000 tokens these parts are smaller. The log itself keeps e
 
 The summary costs one model call, which counts against the limit. If the request for it is too long, results are cut, then left out, and then only the messages of the person are given. After two failures the run ends with `context_full`, and a message lets it try again.
 
+### A fresh start with a note
+
+Sometimes the old talk only disturbs. An item `{"kind":"compact","body":{"from":0,"to":0,"summary":"<note>","reset":true}}` in the inbox then begins it anew. The later requests hold the system text, the note and nothing else from before, but for what guards something: denied calls, calls with an unknown outcome, and the mark. The note takes the place of the task. An open question gets a no first. The limits go on, and the log keeps everything.
+
 ## The end of a run
 
 A run always ends, and its last entry says why. When it ends, every call of the last answer is closed first.

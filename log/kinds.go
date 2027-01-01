@@ -571,6 +571,10 @@ type Compact struct {
 	From    uint64 `json:"from"`
 	To      uint64 `json:"to"`
 	Summary string `json:"summary"`
+	// Reset says that the run begins a fresh talk: Summary is a note of the person or the caller, and it takes the place
+	// of the task. Item is the item that brought it. In the inbox From and To are 0, and the holder fills them in.
+	Reset bool   `json:"reset,omitzero"`
+	Item  string `json:"item,omitzero"`
 }
 
 func (*Compact) Kind() Kind { return KindCompact }
@@ -579,7 +583,10 @@ func (b *Compact) check(seq uint64) error {
 	if b.From == 0 || b.From > b.To {
 		return errors.New("from and to are no range")
 	}
-	return first(earlier("to", b.To, seq), need("summary", b.Summary))
+	if b.Item != "" && !b.Reset {
+		return errors.New("only a reset comes from an item")
+	}
+	return first(checkItem(b.Item), earlier("to", b.To, seq), need("summary", b.Summary))
 }
 
 // Resume says that the run was taken up again. Open are the numbers of the entries that nothing had closed: calls of
