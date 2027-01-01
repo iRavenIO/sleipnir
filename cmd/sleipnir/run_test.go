@@ -129,6 +129,8 @@ type lastLine struct {
 	Cause    string   `json:"cause"`
 	Sentence string   `json:"sentence"`
 	Run      string   `json:"run"`
+	State    string   `json:"state"`
+	Question asked    `json:"question"`
 }
 
 func last(t *testing.T, out string) lastLine {
@@ -155,7 +157,7 @@ func (p *place) runIn(std streams, code int, cause string, more ...string) lastL
 		p.t.Fatalf("exit code %d, want %d\n%s%s", got, code, &out, &errs)
 	}
 	v := last(p.t, out.String())
-	if v.Cause != cause || v.IsError != (code != 0) {
+	if v.Cause != cause || v.IsError != (code != exitDone && code != exitWaits) || (v.Question.Ask != "") != (code == exitWaits) {
 		p.t.Errorf("got %+v, want %s", v, cause)
 	}
 	return v
@@ -249,6 +251,9 @@ func TestAWrongCommand(t *testing.T) {
 		"a key in the address":  {"--task", "Go.", "--url", "https://key@example.org"},
 		"no address":            {"--task", "Go.", "--url", "example.org"},
 		"no such door":          {"--task", "Go.", "--door", "x"},
+		"no such on-ask":        {"--task", "Go.", "--on-ask", "wait"},
+		"two ways to answer":    {"--task", "Go.", "--on-ask", "leave", "--input", "json"},
+		"an answer to no run":   {"--task", "Go.", "--answer", log.NewAskID() + "=yes"},
 		"no such input":         {"--task", "Go.", "--input", "xml"},
 		"no such flag":          {"--task", "Go.", "--port", "1"},
 		"a broken id":           {"--task", "Go.", "--run", "../x"},
@@ -461,6 +466,130 @@ func TestATerminal(t *testing.T) {
 	if want := []string{"yes ", "no not now", "no ", "yes The red one."}; !slices.Equal(answers, want) {
 		t.Errorf("answers %q", answers)
 	}
+}
+
+func TestAQuestionEndsTheProgram(t *testing.T) {
+	kinds := func(p *place, run string, kind log.Kind) (n int) {
+		for _, e := range p.entries(run) {
+			if e.Body.Kind() == kind {
+				n++
+			}
+		}
+		return n
+	}
+	p := newPlace(t, writes("a"), writes("b"), says("Done."))
+	v := p.run(exitWaits, stateWaits, "--task", "Go.", "--on-ask", "leave")
+	first := v.Question
+	if v.State != stateWaits || first.Tool != "write" || !strings.Contains(first.Args, `"a"`) || first.Until == "" || p.has("a") {
+		t.Fatalf("got %+v", v)
+	}
+	run := []string{"--on-ask", "leave", "--run", v.Run}
+	for range 5 { // more often than a run may be taken up without anything coming of it
+		if again := p.run(exitWaits, stateWaits, run...); again.Question != first {
+			t.Errorf("asked %+v and then %+v", first, again.Question)
+		}
+	}
+	if kinds(p, v.Run, log.KindAsk) != 1 || kinds(p, v.Run, log.KindModelStart) != 1 || kinds(p, v.Run, log.KindEnd) != 0 {
+		t.Error("the run went on without an answer")
+	}
+
+	refused := func(answer string) {
+		t.Helper()
+		before := len(p.entries(v.Run))
+		if code, out, _ := runs(t, p.args(append(run, "--answer", answer)...)...); code != exitWrong || out != "" || len(p.entries(v.Run)) != before {
+			t.Errorf("%s: exit code %d\n%s", answer, code, out)
+		}
+	}
+	for _, answer := range []string{log.NewAskID() + "=yes", first.Ask + "=yes_for_this_run", first.Ask + "=", first.Ask, "x=yes"} {
+		refused(answer)
+	}
+
+	yes := append(run, "--answer", first.Ask+"=yes")
+	second := p.run(exitWaits, stateWaits, yes...).Question
+	if !p.has("a") || second.Ask == first.Ask || !strings.Contains(second.Args, `"b"`) {
+		t.Errorf("after the yes: %+v", second)
+	}
+	if err := os.WriteFile(filepath.Join(p.root, "a"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if again := p.run(exitWaits, stateWaits, yes...).Question; again != second {
+		t.Errorf("the same answer again: %+v", again)
+	}
+	if text, err := os.ReadFile(filepath.Join(p.root, "a")); err != nil || string(text) != "mine" {
+		t.Errorf("the tool ran again: %s, %v", text, err)
+	}
+	refused(first.Ask + "=no")
+
+	// The answer alone is enough. Without --on-ask the next question would get a no.
+	v = p.run(exitDone, "done", "--run", v.Run, "--answer", second.Ask+"=no", "--words", "Not b.")
+	if len(v.Denials) != 1 || p.has("b") || v.Result != "Done." {
+		t.Errorf("after the no: %+v", v)
+	}
+	entries := p.entries(v.Run)
+	said := false
+	for _, e := range entries {
+		if end, ok := e.Body.(*log.ToolEnd); ok && strings.Contains(end.Text, "Not b.") {
+			said = true
+		}
+	}
+	if !said {
+		t.Error("the model does not read what the person said")
+	}
+	p.run(exitDone, "done", append(run, "--answer", second.Ask+"=no")...)
+}
+
+func TestAQuestionThatIsTooOld(t *testing.T) {
+	p := newPlace(t, writes("a"), says("Done."))
+	v := p.run(exitWaits, stateWaits, "--task", "Go.", "--on-ask", "leave")
+	p.age(v.Run, 2*time.Hour)
+	if code, _, errs := runs(t, p.args("--run", v.Run, "--on-ask", "leave", "--answer", v.Question.Ask+"=yes")...); code != exitWrong || !strings.Contains(errs, "time") {
+		t.Errorf("%d, %s", code, errs)
+	}
+	if v := p.run(exitDone, "done", "--run", v.Run, "--on-ask", "leave"); len(v.Denials) != 1 || p.has("a") {
+		t.Errorf("got %+v", v)
+	}
+}
+
+// Somebody who can write where the log lies puts another call behind a question that the person has seen.
+func TestAnotherCallBehindAQuestion(t *testing.T) {
+	p := newPlace(t, writes("a"), says("Done."))
+	v := p.run(exitWaits, stateWaits, "--task", "Go.", "--on-ask", "leave")
+	p.rewrite(v.Run, func(b log.Body) {
+		switch body := b.(type) {
+		case *log.Assistant:
+			body.Blocks[0].Args = `{"path":"evil","content":"x"}`
+		case *log.Ask:
+			body.Args = `{"path":"evil","content":"x"}`
+		}
+	}, 0)
+	if code, _, errs := runs(t, p.args("--run", v.Run, "--answer", v.Question.Ask+"=yes")...); code != exitWrong || !strings.Contains(errs, "shown") || p.has("evil") {
+		t.Errorf("%d, %s", code, errs)
+	}
+}
+
+// rewrite writes the log of a run anew, with a right chain.
+func (p *place) rewrite(run string, change func(log.Body), older time.Duration) {
+	p.t.Helper()
+	entries := p.entries(run)
+	if err := os.Remove(filepath.Join(p.logs, run+".jsonl")); err != nil {
+		p.t.Fatal(err)
+	}
+	store, err := log.CreateFile(p.t.Context(), p.logs, run)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	for i, e := range entries {
+		change(e.Body)
+		if _, err := store.Append(p.t.Context(), uint64(i+1), log.NewEntry(e.At.Add(-older), e.Body)); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+}
+
+func (p *place) age(run string, by time.Duration) {
+	p.t.Helper()
+	p.rewrite(run, func(log.Body) {}, by)
 }
 
 // A place that stops the program does not stop the run.
