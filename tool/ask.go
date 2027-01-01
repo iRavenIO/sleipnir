@@ -57,5 +57,5 @@ func (a Ask) Run(_ context.Context, call Call) (Result, error) {
 		return Result{}, err
 	}
 	text, err := a.Answer(call)
-	return Result{text}, err
+	return Result{Text: text}, err
 }

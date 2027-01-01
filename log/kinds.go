@@ -293,11 +293,25 @@ type ToolStart struct {
 	Call       string `json:"call"`
 	Effect     Effect `json:"effect"`
 	ArgsSHA256 string `json:"args_sha256"`
+	// After is the SHA-256 of what the call will leave in place of Before, for a tool that writes files. Before is empty if
+	// there was nothing; else it names the blob with the old content.
+	Before string `json:"before,omitzero"`
+	After  string `json:"after,omitzero"`
 }
 
 func (*ToolStart) Kind() Kind { return KindToolStart }
 
 func (b *ToolStart) check(seq uint64) error {
+	if b.Before != "" && b.After == "" {
+		return errors.New("before stands without after")
+	}
+	for _, sum := range []string{b.Before, b.After} {
+		if sum != "" {
+			if err := checkDigest(sum); err != nil {
+				return err
+			}
+		}
+	}
 	return first(b.For.check(seq), need("tool", b.Tool), need("call", b.Call), checkDigest(b.ArgsSHA256),
 		oneOf("effect", b.Effect, EffectRead, EffectRepeat, EffectOnce))
 }

@@ -315,13 +315,21 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 				if ask, _, answer := r.question(ref); ask != nil && answer == nil {
 					return ctx.Err() // only a signal or the end of the run closes an open question
 				}
-			} else if text, err := r.permit(ctx, &wg, ref, b); err != nil {
-				return err
-			} else if text != "" {
-				if err := r.deny(ctx, ref, text); err != nil {
-					return err
+			} else {
+				// A rule about files comes first, so nobody is asked about what is denied anyway.
+				_, text := r.prepare(ctx, t, b.Args)
+				if text == "" {
+					var err error
+					if text, err = r.permit(ctx, &wg, ref, b); err != nil {
+						return err
+					}
 				}
-				continue
+				if text != "" {
+					if err := r.deny(ctx, ref, text); err != nil {
+						return err
+					}
+					continue
+				}
 			}
 		}
 		read := t.effect == log.EffectRead
@@ -340,7 +348,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 				}
 				continue
 			}
-			r.launch(ctx, &wg, slots, t, start.seq, b.Args)
+			r.launch(ctx, &wg, slots, t, start.seq, start.body, b.Args)
 			continue
 		}
 		// Only now, since the person may have stopped the run while this call waited for its turn.
@@ -365,12 +373,30 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 		if err := r.mayCall(); err != nil {
 			return err
 		}
+		// Once more: the calls before this one are over, and the person may have thought for long.
+		plan, denied := r.prepare(ctx, t, b.Args)
+		if denied != "" {
+			if err := r.deny(ctx, ref, denied); err != nil {
+				return err
+			}
+			if read {
+				<-slots
+			}
+			continue
+		}
 		sum := sha256.Sum256([]byte(b.Args))
-		start, err := r.append(ctx, &log.ToolStart{For: ref, Tool: b.Tool, Call: b.Call, Effect: t.effect, ArgsSHA256: hex.EncodeToString(sum[:])})
+		body := &log.ToolStart{For: ref, Tool: b.Tool, Call: b.Call, Effect: t.effect, ArgsSHA256: hex.EncodeToString(sum[:]), After: plan.After}
+		if plan.After != "" && plan.Had {
+			var err error
+			if body.Before, err = r.cfg.Store.PutBlob(context.WithoutCancel(ctx), plan.Old); err != nil {
+				return fmt.Errorf("loop: the old content: %w", err)
+			}
+		}
+		start, err := r.append(ctx, body)
 		if err != nil {
 			return err
 		}
-		r.launch(ctx, &wg, slots, t, start.Seq, b.Args)
+		r.launch(ctx, &wg, slots, t, start.Seq, body, b.Args)
 	}
 	wg.Wait()
 	if err := r.failure(); err != nil {
@@ -380,26 +406,54 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 }
 
 // launch runs a call of the class read beside the others, on the slot that it holds, and any other call alone.
-func (r *Run) launch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}, t knownTool, start uint64, args string) {
+func (r *Run) launch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}, t knownTool, seq uint64, start *log.ToolStart, args string) {
 	if t.effect != log.EffectRead {
-		r.runCall(ctx, t, start, args)
+		r.runCall(ctx, t, seq, start, args)
 		return
 	}
 	wg.Go(func() {
 		defer func() { <-slots }()
-		r.runCall(ctx, t, start, args)
+		r.runCall(ctx, t, seq, start, args)
 	})
 }
 
+// prepare lets a tool look at a call before it begins. denied is the text of the refusal, if it gives one.
+func (r *Run) prepare(ctx context.Context, t knownTool, args string) (plan tool.Plan, denied string) {
+	p, ok := t.Tool.(tool.Preparer)
+	if !ok {
+		return tool.Plan{}, ""
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			r.cfg.Report(fmt.Sprintf("the tool %s broke while it prepared a call: %v", t.Name(), p))
+			plan, denied = tool.Plan{}, ""
+		}
+	}()
+	plan, err := p.Prepare(ctx, tool.Call{Args: jsontext.Value(args).Clone(), Paths: r.cfg.Policy.Paths})
+	if no := (*tool.Denied)(nil); errors.As(err, &no) {
+		return tool.Plan{}, no.Text + " The call was not run."
+	}
+	if err != nil {
+		return tool.Plan{}, ""
+	}
+	return plan, ""
+}
+
 // runCall runs a call whose start stands in the log and writes how it ended. A failure of the store stays with the run.
-func (r *Run) runCall(ctx context.Context, t knownTool, start uint64, args string) {
-	end := &log.ToolEnd{Start: start}
-	if t.effect != log.EffectRead && r.cfg.Keeper.Note(context.WithoutCancel(ctx), r.id, start) != nil {
+func (r *Run) runCall(ctx context.Context, t knownTool, seq uint64, start *log.ToolStart, args string) {
+	end := &log.ToolEnd{Start: seq}
+	if t.effect != log.EffectRead && r.cfg.Keeper.Note(context.WithoutCancel(ctx), r.id, seq) != nil {
 		end.Outcome, end.Text = log.OutcomeError, textNoNote
 	} else {
-		var text string
-		end.Outcome, text = r.try(ctx, t, tool.Call{Name: fmt.Sprintf("%s/%d", r.id, start), Args: jsontext.Value(args)})
-		if err := r.setText(ctx, end, text); err != nil {
+		outcome, result := r.try(ctx, t, tool.Call{
+			Name: fmt.Sprintf("%s/%d", r.id, seq), Args: jsontext.Value(args), Before: start.Before, After: start.After, Paths: r.cfg.Policy.Paths,
+		})
+		end.Outcome = outcome
+		// The mark comes first, so no crash leaves the result without it.
+		if result.Outside && r.mark(ctx, seq, t.Name()) != nil {
+			return
+		}
+		if err := r.setText(ctx, end, result.Text); err != nil {
 			r.fail(err)
 			return
 		}
@@ -410,29 +464,29 @@ func (r *Run) runCall(ctx context.Context, t knownTool, start uint64, args strin
 // try runs a call and says how it ended. A call that was lost is tried once more if it changes nothing or guards itself.
 // Lost again, a call that changes something is unknown and never an error: after an error the model would call again
 // under a new name, and the guard would not see that it is the same step.
-func (r *Run) try(ctx context.Context, t knownTool, call tool.Call) (log.Outcome, string) {
+func (r *Run) try(ctx context.Context, t knownTool, call tool.Call) (log.Outcome, tool.Result) {
 	if ctx.Err() != nil {
-		return log.OutcomeInterrupted, textStopped
+		return log.OutcomeInterrupted, tool.Result{Text: textStopped}
 	}
 	for again := false; ; again = true {
-		how, text := runTool(ctx, t, call)
+		how, result := runTool(ctx, t, call)
 		if how == wasLost {
-			r.cfg.Report(fmt.Sprintf("call %s of the tool %s was lost: %s", call.Name, t.Name(), text))
+			r.cfg.Report(fmt.Sprintf("call %s of the tool %s was lost: %s", call.Name, t.Name(), result.Text))
 		}
 		switch {
 		case how == cameBack:
-			return log.OutcomeOK, text
+			return log.OutcomeOK, result
 		case how == hasFailed:
-			return log.OutcomeError, text
+			return log.OutcomeError, result
 		case ctx.Err() != nil && t.effect == log.EffectRead:
-			return log.OutcomeInterrupted, textCutShort
+			return log.OutcomeInterrupted, tool.Result{Text: textCutShort}
 		case ctx.Err() != nil:
-			return log.OutcomeUnknown, textUnknown
+			return log.OutcomeUnknown, tool.Result{Text: textUnknown}
 		case t.effect != log.EffectOnce && !again:
 		case t.effect == log.EffectRead:
-			return log.OutcomeError, textLostRead
+			return log.OutcomeError, tool.Result{Text: textLostRead}
 		default:
-			return log.OutcomeUnknown, textUnknown
+			return log.OutcomeUnknown, tool.Result{Text: textUnknown}
 		}
 	}
 }
@@ -449,23 +503,23 @@ const (
 // runTool makes one try. A tool that panics is lost like one whose line was cut: the run goes on, and the other calls
 // come to their end. An error that is both Unknown and Failed is Unknown, since one step may have acted before another
 // failed.
-func runTool(ctx context.Context, t tool.Tool, call tool.Call) (h how, text string) {
+func runTool(ctx context.Context, t tool.Tool, call tool.Call) (h how, result tool.Result) {
 	defer func() {
 		if p := recover(); p != nil {
-			h, text = wasLost, fmt.Sprintf("the tool broke: %v", p)
+			h, result = wasLost, tool.Result{Text: fmt.Sprintf("the tool broke: %v", p)}
 		}
 	}()
 	call.Args = call.Args.Clone() // a tool may write into them, and a second try needs them whole
 	result, err := t.Run(ctx, call)
 	if err == nil {
-		return cameBack, result.Text
+		return cameBack, result
 	}
 	var unknown *tool.Unknown
 	var failed *tool.Failed
 	if !errors.As(err, &unknown) && errors.As(err, &failed) && failed != nil {
-		return hasFailed, failed.Text
+		return hasFailed, tool.Result{Text: failed.Text, Outside: result.Outside}
 	}
-	return wasLost, fmt.Sprint(err)
+	return wasLost, tool.Result{Text: fmt.Sprint(err)}
 }
 
 const (

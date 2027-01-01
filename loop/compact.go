@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,8 @@ const (
 	maxWhole  = 8 << 10
 	wholeHead = 6 << 10
 	maxRefs   = 100
+	// maxWritten is how many paths of files that the run wrote stand in the kept list.
+	maxWritten = 200
 	// maxNamed is how many messages without room are named by their numbers.
 	maxNamed = 20
 	// maxField is how many bytes of an argument or a text of a call stand in the kept list.
@@ -217,12 +220,13 @@ func (b *builder) kept(entries []log.Entry, c compaction) string {
 	l := list{left: part(maxKept, start.Window, 3) * bytesPerToken}
 	l.add(keptHead)
 
-	var messages, questions, lost, refs []string
+	var messages, questions, lost, refs, wrote []string
 	named := []string{}
 	marked, task := false, ""
 	answers := map[string]*log.Answer{}
 	blocks := map[log.CallRef]log.Block{}
 	started := map[uint64]log.CallRef{}
+	writes := map[uint64]bool{}
 	for _, e := range before {
 		switch body := e.Body.(type) {
 		case *log.Mark:
@@ -239,6 +243,7 @@ func (b *builder) kept(entries []log.Entry, c compaction) string {
 			}
 		case *log.ToolStart:
 			started[e.Seq] = body.For
+			writes[e.Seq] = body.After != ""
 		}
 	}
 	call := func(ref log.CallRef) string {
@@ -269,6 +274,10 @@ func (b *builder) kept(entries []log.Entry, c compaction) string {
 			}
 			if body.Outcome == log.OutcomeDenied || body.Outcome == log.OutcomeUnknown {
 				lost = append(lost, fmt.Sprintf("- Entry %d, %s: %s. %s", e.Seq, body.Outcome, call(ref), quote(text)))
+			}
+			if writes[body.Start] && (body.Outcome == log.OutcomeOK || body.Outcome == log.OutcomeUnknown) {
+				row := "- " + quote(pathOf(blocks[ref].Args))
+				wrote = append(slices.DeleteFunc(wrote, func(old string) bool { return old == row }), row) // the newest last
 			}
 			if body.Cut != nil && !b.withheld[e.Seq] {
 				refs = append(refs, fmt.Sprintf("- ref %s, %d bytes: %s", body.Cut.Blob, body.Cut.Size, call(ref)))
@@ -309,6 +318,7 @@ func (b *builder) kept(entries []log.Entry, c compaction) string {
 	}
 	l.row("## Questions to the person", questions, len(questions))
 	l.row("## Calls that were denied, or of which nobody knows whether they took effect", lost, len(lost))
+	l.row("## Files that this run has written", wrote, maxWritten)
 	l.row("## Long results, to be read with "+tool.ReadResultName, refs, maxRefs)
 	last := before[len(before)-1]
 	calls := 0
@@ -337,6 +347,17 @@ func (b *builder) message(e log.Entry, whole bool) string {
 		text = fmt.Sprintf("%s\n[This message is cut here. It has %d bytes. Read the rest with %s, ref \"entry %d\".]\n%s", head, len(text), tool.ReadResultName, e.Seq, text[at:])
 	}
 	return fmt.Sprintf("Entry %d:\n%s", e.Seq, text)
+}
+
+// pathOf gives the path in the arguments of a tool that writes files.
+func pathOf(args string) string {
+	var v struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(args), &v); err != nil {
+		return ""
+	}
+	return v.Path
 }
 
 func firstMessage(entries []log.Entry) uint64 {
