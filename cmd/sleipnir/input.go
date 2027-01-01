@@ -97,6 +97,17 @@ func (d *desk) take(line string) error {
 			return err
 		}
 		return d.message(&log.Compact{Summary: m.Note, Reset: true})
+	case "model":
+		var m struct {
+			Type   string `json:"type"`
+			Model  string `json:"model"`
+			Door   string `json:"door"`
+			Window int    `json:"window"`
+		}
+		if err := read(&m); err != nil {
+			return err
+		}
+		return d.put(&log.Model{Model: m.Model, Door: m.Door, Window: m.Window})
 	case "answer":
 		var a struct {
 			Type   string      `json:"type"`
@@ -125,7 +136,7 @@ func (d *desk) take(line string) error {
 		}
 		return d.signal(log.SignalType(v.Type))
 	}
-	return errors.New("the type of an item is message, reset, answer, host_answer, interrupt or stop")
+	return errors.New("the type of an item is message, reset, model, answer, host_answer, interrupt or stop")
 }
 
 const howToAnswer = "Answer yes, always (yes for the rest of this run) or no. Words behind the no go to the model."

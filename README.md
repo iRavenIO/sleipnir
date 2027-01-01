@@ -316,6 +316,16 @@ The summary costs one model call, which counts against the limit. If the request
 
 Sometimes the old talk only disturbs. An item `{"kind":"compact","body":{"from":0,"to":0,"summary":"<note>","reset":true}}` in the inbox then begins it anew. The later requests hold the system text, the note and nothing else from before, but for what guards something: denied calls, calls with an unknown outcome, and the mark. The note takes the place of the task. An open question gets a no first. The limits go on, and the log keeps everything.
 
+### Another model
+
+A run can go on with another model, for example when a strong one has made the plan and a cheaper one carries it out. An item `{"kind":"model","body":{"model":"<model>","door":"openai_chat","window":200000}}` in the inbox asks for it. What is missing of `door` and `window` stays as it is. The command has the flags `--model`, `--door` and `--window` for it when it takes up a run; without them the run keeps what it has.
+
+- **Who may:** only the person and the caller, and only for a model that `agent.model.allow` names. Any other one is noted with `ignored`, and the run goes on with the old model.
+- **When:** before the next call of the model. Tools that run are finished first.
+- **What goes along:** the texts, the calls and the results. Signed thinking and everything else in the form of the old provider stays out.
+- **The window** holds at once. If the talk does not fit, the new model first writes a summary of it.
+- **The price:** the provider's cache is lost once. The entry `model` says in `tokens` about how large the first request is.
+
 ## The end of a run
 
 A run always ends, and its last entry says why. When it ends, every call of the last answer is closed first.

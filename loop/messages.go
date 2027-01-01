@@ -92,6 +92,7 @@ type builder struct {
 	withheld   map[uint64]bool
 	unsigned   []between // Answers to requests from between these entries lose their signed thinking.
 	compaction []compaction
+	changed    uint64 // the last change of the model, or 0
 
 	// calls are the open calls of the last answer with their ids in the request. starts are the calls that began.
 	calls   map[log.CallRef]string
@@ -120,6 +121,11 @@ func (b *builder) changes(entries []log.Entry, form int) (int, error) {
 			}
 			if changed || body.DropSigned {
 				b.unsigned = append(b.unsigned, between{0, e.Seq})
+			}
+		case *log.Model:
+			if !body.Ignored {
+				b.unsigned = append(b.unsigned, between{0, e.Seq})
+				b.changed = e.Seq
 			}
 		case *log.Withhold:
 			for _, n := range body.Entries {
@@ -207,7 +213,7 @@ func (b *builder) entry(entries []log.Entry, e log.Entry) error {
 				return errors.New("a compaction begins between a call and its result")
 			}
 			b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: b.kept(entries, c)})
-			text := summaryText(c.Summary)
+			text := summaryText(shorter(c.Summary, Current(entries).Window))
 			if c.Reset {
 				text = resetHead + "\n" + c.Summary
 			}
@@ -227,6 +233,8 @@ func (b *builder) entry(entries []log.Entry, e log.Entry) error {
 			text = withheld
 		} else if isBlank(text) {
 			text = blank
+		} else if b.shape == shapeMessages {
+			text = bothEnds(e.Seq, text)
 		}
 		b.late = b.asked != 0
 		b.waiting = append(b.waiting, text)
@@ -295,6 +303,10 @@ func (b *builder) answer(seq uint64, a *log.Assistant) error {
 			id := bl.Call
 			if b.used[id] {
 				id = fmt.Sprintf("%s_%d_%d", id, seq, i)
+			}
+			// Another provider may not take what this one made up as an id.
+			if seq < b.changed && !toolName.MatchString(id) {
+				id = fmt.Sprintf("call_%d_%d", seq, i)
 			}
 			for b.used[id] {
 				id += "_"

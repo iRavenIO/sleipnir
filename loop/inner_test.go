@@ -307,11 +307,11 @@ func (foreign) Name() string { return "mcp__x__recipe" }
 func TestWhoCanBeAnOuterTool(t *testing.T) {
 	cfg := Config{Store: &failing{}, Keeper: &log.MemoryKeeper{}, Door: fake.New(), MaxTokens: 1, Policy: policy.Policy{}}
 	cfg.Tools = []tool.Tool{newRecipe()}
-	if _, err := newRun(cfg, testRun, "m"); err != nil {
+	if _, err := newRun(cfg, testRun); err != nil {
 		t.Error(err)
 	}
 	cfg.Tools = []tool.Tool{foreign{newRecipe()}}
-	if _, err := newRun(cfg, testRun, "m"); err == nil {
+	if _, err := newRun(cfg, testRun); err == nil {
 		t.Error("an MCP tool has the class outer")
 	}
 }

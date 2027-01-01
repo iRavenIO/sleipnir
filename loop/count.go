@@ -168,7 +168,7 @@ func (r *Run) mayCall() error {
 // mayAsk says whether the model may be asked now.
 func (r *Run) mayAsk() error {
 	switch {
-	case !r.cfg.Policy.MayUse(r.model):
+	case !r.cfg.Policy.MayUse(r.now.Model):
 		return &endError{CausePolicy}
 	case r.calls >= r.limits.ModelCalls:
 		return &endError{CauseModelCalls}
@@ -201,14 +201,14 @@ func part(size, window, fraction int) int {
 
 // room is how many tokens a request may have. The answer must fit behind it, but it never takes more than half.
 func (r *Run) room() int {
-	return r.window - max(reserve(r.window), min(r.cfg.MaxTokens, r.window/2))
+	return r.now.Window - max(reserve(r.now.Window), min(r.cfg.MaxTokens, r.now.Window/2))
 }
 
 // tokens says how large a request is. The provider has counted all up to the last answer, and only what came since is an
-// estimate. After a compaction, or without a count, all of it is one.
+// estimate. After a compaction or a change of the model, or without a count, all of it is one.
 func tokens(req *door.Request, entries []log.Entry) int {
 	for _, e := range slices.Backward(entries) {
-		if e.Body.Kind() == log.KindCompact {
+		if e.Body.Kind() == log.KindCompact || isChange(e) {
 			break
 		}
 		a, ok := e.Body.(*log.Assistant)

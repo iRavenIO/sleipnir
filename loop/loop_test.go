@@ -586,7 +586,7 @@ func TestToolsThatNoRunTakes(t *testing.T) {
 		"schema":   {named{base, "x", "[]", log.EffectRead}},
 		"no class": {named{base, "x", "{}", ""}},
 	} {
-		if _, err := newRun(Config{Store: &failing{}, Keeper: &log.MemoryKeeper{}, Door: fake.New(), MaxTokens: 1, Tools: tools}, testRun, "m"); err == nil {
+		if _, err := newRun(Config{Store: &failing{}, Keeper: &log.MemoryKeeper{}, Door: fake.New(), MaxTokens: 1, Tools: tools}, testRun); err == nil {
 			t.Errorf("%s: it was taken", name)
 		}
 	}

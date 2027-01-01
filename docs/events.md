@@ -54,6 +54,7 @@ With `--input json` each line of the input is one item:
 ```json
 {"type":"message","text":"Look at the tests too."}
 {"type":"reset","note":"The plan is in PLAN.md. Only the tests are left."}
+{"type":"model","model":"<model>","door":"openai_chat","window":200000}
 {"type":"answer","ask":"sla_01KDHZY0V0000000000000000B","answer":"yes"}
 {"type":"answer","ask":"sla_01KDHZY0V0000000000000000B","answer":"no","words":"Not in that folder."}
 {"type":"host_answer","id":"h1","outcome":"done","text":"7"}
@@ -63,6 +64,7 @@ With `--input json` each line of the input is one item:
 
 - `answer` is `yes`, `yes_for_this_run` or `no`. To answer a question of the model itself, send `yes` with the text in `words`.
 - `reset` begins the talk anew: from then on the model reads the note and nothing of the earlier talk, but for calls that were denied or whose outcome is not known. An open question gets a no. The limits go on, and the log keeps everything.
+- `model` lets the run go on with another model from the next call on. `door` and `window` stay as they are if they are missing. The door is reached at the same `--url` with the same key. A model that `agent.model.allow` does not name changes nothing: the entry `model` then has `"ignored":true`. In a run that has ended the change waits for the next message.
 - `interrupt` ends the step in flight, and the run waits for a message. `stop` ends the run.
 - When the input ends, nobody can answer any more: each question gets a no, and a run that waits for a message stops.
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -42,8 +43,12 @@ type settings struct {
 	events        bool
 	leave         bool // a question ends the program
 	answer        *log.Answer
+	change        *log.Model // the flags name another model than the run has
 	host          []host.Spec
 }
+
+// firstDoor is the door of a new run if the flags name none.
+const firstDoor = "anthropic_messages"
 
 // list is a flag that can come several times.
 type list []string
@@ -61,12 +66,12 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	f.StringVar(&taskFile, "task-file", "", "a file with the task, in place of --task")
 	f.StringVar(&s.run, "run", "", "the id of a run that is to go on, or of a new one. Without it a new run gets an id")
 	f.StringVar(&s.message, "message", "", "a message to a run that goes on")
-	f.StringVar(&s.door, "door", "anthropic_messages", "the form of the model's interface: anthropic_messages, openai_responses or openai_chat")
+	f.StringVar(&s.door, "door", "", "the form of the model's interface: anthropic_messages, openai_responses or openai_chat. A new run has anthropic_messages if it says nothing else")
 	f.StringVar(&s.url, "url", "", "the address of that interface, without /v1")
 	f.StringVar(&keyFile, "key-file", "", "a file with the key for that address")
-	f.StringVar(&s.model, "model", "", "the name of the model")
+	f.StringVar(&s.model, "model", "", "the name of the model. A run that goes on keeps its own without it, and changes to this one with it")
 	f.IntVar(&s.maxTokens, "max-tokens", 8192, "the most tokens of one answer")
-	f.IntVar(&s.window, "window", 0, "how many tokens the model can hold. Without it a long run is never made shorter")
+	f.IntVar(&s.window, "window", 0, "how many tokens the model can hold. Without it a long run is never made shorter, and a run that goes on keeps its own")
 	f.Var(&system, "system-file", "a file with a text for the system prompt. It can come several times")
 	f.StringVar(&s.root, "root", "", "the folder in which the run works")
 	f.Var(&read, "read", "<name>=<folder>: a further folder that the run can read as @<name>. It can come several times")
@@ -100,8 +105,10 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 		return s, errors.New("--answer needs --run, and --words needs --answer")
 	case hostFile != "" && !s.json:
 		return s, errors.New("--host-tools needs --input json, because the results come there")
-	case s.url == "" || s.model == "" || s.root == "" || s.logs == "" || s.state == "":
-		return s, errors.New("--url, --model, --root, --log and --state are needed")
+	case s.model == "" && s.run == "":
+		return s, errors.New("a new run needs --model")
+	case s.url == "" || s.root == "" || s.logs == "" || s.state == "":
+		return s, errors.New("--url, --root, --log and --state are needed")
 	case s.task != "" && taskFile != "":
 		return s, errors.New("give --task or --task-file")
 	case s.run == "" && s.message != "":
@@ -132,7 +139,7 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	if u, err := url.Parse(s.url); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" {
 		return s, errors.New("--url is an address such as https://example.org, without a key in it")
 	}
-	if _, err := s.newDoor(); err != nil {
+	if _, err := s.newDoor(cmp.Or(s.door, firstDoor)); err != nil {
 		return s, err
 	}
 
@@ -207,9 +214,6 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 			return s, fmt.Errorf("--host-tools: %w", err)
 		}
 	}
-	if s.policy.Model.Allow == nil { // whoever gives the flags gives the policy too
-		s.policy.Model.Allow = []string{s.model}
-	}
 	return s, nil
 }
 
@@ -223,8 +227,8 @@ func mapValues(m map[string]string) func(func(string) bool) {
 	}
 }
 
-func (s *settings) newDoor() (door.Door, error) {
-	switch s.door {
+func (s *settings) newDoor(name string) (door.Door, error) {
+	switch name {
 	case "anthropic_messages":
 		return door.NewMessages(s.url, s.key), nil
 	case "openai_responses":
@@ -232,7 +236,7 @@ func (s *settings) newDoor() (door.Door, error) {
 	case "openai_chat":
 		return door.NewChat(s.url, s.key), nil
 	}
-	return nil, fmt.Errorf("there is no door %q", s.door)
+	return nil, fmt.Errorf("there is no door %q", name)
 }
 
 // isInside says whether a file, which need not exist yet, lies in a folder or is that folder. It compares the folders

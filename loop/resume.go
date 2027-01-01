@@ -52,7 +52,7 @@ type Anew struct {
 // A log that turns out to be an older copy of itself is not gone on with. Its calls are closed, none runs, and the run
 // ends with CauseOlderCopy until a person sends a message.
 func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
-	r, err := newRun(cfg, "", "")
+	r, err := newRun(cfg, "")
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,12 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: it does not begin with start", ErrLog)
 	}
-	r.id, r.model, r.person, r.limits, r.window = start.Run, start.Model, start.Person, r.lower(start.Limits), start.Window
+	r.id, r.person, r.limits, r.now = start.Run, start.Person, r.lower(start.Limits), Current(entries)
+	if cfg.Doors != nil {
+		if r.door, err = cfg.Doors(r.now.Door); err != nil {
+			return nil, fmt.Errorf("loop: the door %s: %w", r.now.Door, err)
+		}
+	}
 	for _, e := range entries {
 		r.remember(e)
 	}

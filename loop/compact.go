@@ -62,7 +62,7 @@ const (
 	shapeWhole shape = iota
 	shapeShortResults
 	shapeNoResults
-	shapeMessages // only the messages of the person
+	shapeMessages // only the messages of the person, and of a long one both its ends
 	shapes
 )
 
@@ -75,7 +75,7 @@ type compaction struct {
 // the last compaction did not help, or if two tries fail.
 func (r *Run) compact(ctx context.Context) error {
 	full := &endError{CauseContextFull}
-	to := cutPoint(r.entries, part(maxTail, r.window, 4))
+	to := cutPoint(r.entries, part(maxTail, r.now.Window, 4))
 	if to == 0 || justCompacted(r.entries) {
 		return full
 	}
@@ -104,13 +104,13 @@ func (r *Run) compact(ctx context.Context) error {
 		if _, err := r.append(ctx, &log.ModelStart{Call: r.calls + 1}); err != nil {
 			return err
 		}
-		a, err := r.cfg.Door.Call(ctx, req, door.Options{Model: r.model, MaxTokens: r.cfg.MaxTokens}, nil)
+		a, err := r.door.Call(ctx, req, door.Options{Model: r.now.Model, MaxTokens: r.cfg.MaxTokens}, nil)
 		if err != nil && !tooLong(err) {
 			return err
 		}
 		text := ""
 		if err == nil {
-			text = summaryOf(a, part(maxSummary, r.window, 4)*bytesPerToken)
+			text = summaryOf(a, part(maxSummary, r.now.Window, 4)*bytesPerToken)
 		}
 		if text == "" {
 			failed++
@@ -158,6 +158,10 @@ func summaryOf(a *door.Answer, most int) string {
 func justCompacted(entries []log.Entry) bool {
 	for _, e := range slices.Backward(entries) {
 		switch body := e.Body.(type) {
+		case *log.Model:
+			if !body.Ignored {
+				return false
+			}
 		case *log.Compact:
 			return !body.Reset
 		case *log.User, *log.Assistant:
@@ -219,13 +223,23 @@ func summaryText(summary string) string {
 	return summaryHead + "\n| " + strings.Join(lines, "\n| ")
 }
 
+// shorter cuts a summary that was made for a larger window than the run has now.
+func shorter(summary string, window int) string {
+	most := part(maxSummary, window, 4) * bytesPerToken
+	if len(summary) <= most+len(summaryShort)+1 {
+		return summary
+	}
+	return clip(summary, most) + "\n" + summaryShort
+}
+
 // kept gives the list of what no summary may lose. It is made from the log alone: from what stood in it when the
-// compaction was written, so it stays the same until the next one. It is never longer than its bound. What has no room
+// compaction was written, so it stays the same until the next one or until the model changes. It is never longer than its bound. What has no room
 // gives way from the end of the list, and in each part the oldest first, but never the task.
 func (b *builder) kept(entries []log.Entry, c compaction) string {
 	start := entries[0].Body.(*log.Start)
 	before := entries[:c.seq-1]
-	l := list{left: part(maxKept, start.Window, 3) * bytesPerToken}
+	window := Current(entries).Window
+	l := list{left: part(maxKept, window, 3) * bytesPerToken}
 	l.add(keptHead)
 
 	var messages, questions, lost, refs, wrote []string
@@ -328,7 +342,7 @@ func (b *builder) kept(entries []log.Entry, c compaction) string {
 		users = users[1:]
 		l.add("## Task\n" + task)
 	}
-	room := min(l.left-rowSpare, part(maxMessages, start.Window, 4)*bytesPerToken)
+	room := min(l.left-rowSpare, part(maxMessages, window, 4)*bytesPerToken)
 	for _, e := range slices.Backward(users) {
 		text := b.message(e, true)
 		if len(text)+1 > room {
@@ -373,15 +387,22 @@ func (b *builder) message(e log.Entry, whole bool) string {
 	if b.withheld[e.Seq] {
 		text = withheld
 	}
-	if !whole && len(text) > maxWhole {
-		head := clip(text, wholeHead)
-		at := len(text) - (maxWhole - wholeHead)
-		for !utf8.RuneStart(text[at]) {
-			at++
-		}
-		text = fmt.Sprintf("%s\n[This message is cut here. It has %d bytes. Read the rest with %s, ref \"entry %d\".]\n%s", head, len(text), tool.ReadResultName, e.Seq, text[at:])
+	if !whole {
+		text = bothEnds(e.Seq, text)
 	}
 	return fmt.Sprintf("Entry %d:\n%s", e.Seq, text)
+}
+
+// bothEnds cuts a message of the person that is long, and says where the rest is.
+func bothEnds(seq uint64, text string) string {
+	if len(text) <= maxWhole {
+		return text
+	}
+	at := len(text) - (maxWhole - wholeHead)
+	for !utf8.RuneStart(text[at]) {
+		at++
+	}
+	return fmt.Sprintf("%s\n[This message is cut here. It has %d bytes. Read the rest with %s, ref \"entry %d\".]\n%s", clip(text, wholeHead), len(text), tool.ReadResultName, seq, text[at:])
 }
 
 // wordsOf gives the words of the person in an entry: a message or the note of a reset.

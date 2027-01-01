@@ -25,6 +25,7 @@ const (
 	KindRetry      Kind = "retry"
 	KindWithhold   Kind = "withhold"
 	KindCompact    Kind = "compact"
+	KindModel      Kind = "model"
 	KindResume     Kind = "resume"
 	KindEnd        Kind = "end"
 )
@@ -64,6 +65,8 @@ func newBody(k Kind) (Body, error) {
 		return new(Withhold), nil
 	case KindCompact:
 		return new(Compact), nil
+	case KindModel:
+		return new(Model), nil
 	case KindResume:
 		return new(Resume), nil
 	case KindEnd:
@@ -587,6 +590,28 @@ func (b *Compact) check(seq uint64) error {
 		return errors.New("only a reset comes from an item")
 	}
 	return first(checkItem(b.Item), earlier("to", b.To, seq), need("summary", b.Summary))
+}
+
+// Model says that the run goes on with another model: from the next call of it until the next such entry. In the inbox a
+// Door or a Window that is missing stays as it is. The holder fills them in, so an entry holds all three.
+type Model struct {
+	Model  string `json:"model"`
+	Door   string `json:"door,omitzero"`
+	Window int    `json:"window,omitzero"`
+	Item   string `json:"item,omitzero"`
+	// Tokens is about how large the first request to the new model is. None of it lies in the cache of a provider.
+	Tokens int `json:"tokens,omitzero"`
+	// Ignored marks a change that the policy or the program does not allow. The run goes on with the old model.
+	Ignored bool `json:"ignored,omitzero"`
+}
+
+func (*Model) Kind() Kind { return KindModel }
+
+func (b *Model) check(uint64) error {
+	if b.Window < 0 || b.Tokens < 0 {
+		return errors.New("window or tokens is under 0")
+	}
+	return first(need("model", b.Model), checkItem(b.Item))
 }
 
 // Resume says that the run was taken up again. Open are the numbers of the entries that nothing had closed: calls of
