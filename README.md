@@ -210,8 +210,9 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
   - An owner or an administrator (`sleipnir.run.read_all`) lists such runs with `?owner_kind=client`, reads them, stops them and deletes them.
   - It can name its `origin`, such as one firing of a schedule. **One origin gives one run**: a create that is sent again, from anywhere and with any body, gets the run that is there. `PUT /sleipnir/v1/origins/{id}/close` makes sure that no create begins one any more, and gives the run if there is one. `GET /sleipnir/v1/runs?origin=<id>` finds it.
   - With `"marked": true` it begins as a run that has read a stranger's text. `tags` (`schedule`, `hook`) go with each call of a model.
-  - In this version no worker asks a model for such a run: it waits with the cause `credential`.
-- **A policy is refused** with `policy_unsupported`, and never passed over. Every tool call of a run is a question to the person, until the service can take a policy.
+  - It calls models with the key of the service and with no user. Each call names its ceiling, and an answer that does not say that this ceiling holds is not read: the run ends with the cause `no_ceiling`, and no tool runs.
+  - The policy in the setting `sleipnir.policy.default` holds for it, as it was when the run was made. Without that setting the create is `409 policy_required`.
+- **A policy in a create is refused** with `policy_unsupported`, and never passed over. Every tool call of a person's run is a question to them, until the service can take a policy.
 - **Limits only go down.** One above that of the service is refused.
 - **The text of a run stands in the log and nowhere else**: in no column and no line of the service. Text that is still arriving goes through the queue sealed, and no stream keeps it. Each run has a key of its own, which the key service seals. Whoever has only the object store reads nothing.
 - **What breaks off is finished.** The same request sent again goes on with the run that it made. A create that nobody repeats is removed after an hour, and a removal is carried on every 10 minutes.
@@ -230,7 +231,7 @@ An event `gap` ends the stream: `{"type":"gap","after":12}`. Ask again with that
 
 - **Any number of copies can run.** Each takes the runs that wait, up to `sleipnir.work.max_runs`. It hears of a new run at once, and looks by itself every 10 seconds, so a lost message costs no more than that.
 - **A run has one holder**, by a lease of 30 seconds in the cache. When a worker dies, another one goes on with its runs after that time. When two believe that they hold one run, the log refuses the second, and it stops.
-- **Other services learn of a run by events on the queue**: `odin.sleipnir.run.ended` with `state` (`done`, `failed` or `stopped`), `odin.sleipnir.question.opened` with `kind` (`call` or `question`), and `odin.sleipnir.question.closed` with `how` (`answered`, `ended` or `timeout`). They hold ids and no text. While the queue is away they wait, and an event that comes twice has the same id.
+- **Other services learn of a run by events on the queue**: `odin.sleipnir.run.ended` with `state` (`done`, `failed` or `stopped`), the `cause`, `owner_kind`, `owner_id` and the `origin_id` if there is one, `odin.sleipnir.question.opened` with `kind` (`call` or `question`), and `odin.sleipnir.question.closed` with `how` (`answered`, `ended` or `timeout`). They hold ids and no text. While the queue is away they wait, and an event that comes twice has the same id.
 - **A run that waits for a person holds no worker.** The answer gives it to the next free one.
 - **A stop reaches the holder at once**, by the same message that names a new run. Should the message get lost, the holder finds it within 2 seconds.
 - **A worker that is stopped gives its runs back**, and the next one goes on at once.
@@ -283,7 +284,8 @@ An administrator then chooses a model in Odin's settings and gives the service i
 | Setting | Holds | Without it |
 |---|---|---|
 | `sleipnir.model.name`, `.door`, `.window` | the model, its interface, and how many tokens it can hold | no run is made |
-| `sleipnir.runs.key` | the key of the service at Heimdall, sealed: a key of the installation that belongs to a key client and has the scopes `heimdall.run.issue` and `run:huginn.call`, and `run:saga.ingest` for the spans | no run is made |
+| `sleipnir.runs.key` | the key of the service at Heimdall, sealed: a key of the installation that belongs to a key client and has the scopes `heimdall.run.issue` and `run:huginn.call`, and `run:saga.ingest` for the spans. For runs of clients it also needs `huginn.call`, `huginn.ceiling.run` and `saga.ingest` | no run is made |
+| `sleipnir.policy.default` | the policy of every run of a client, as JSON of at most 2,000 characters, in the form that `--policy` reads | no client can start a run |
 | `sleipnir.work.max_runs` | how many runs one copy of the worker holds | 200 |
 | `sleipnir.tools.servers` | the MCP servers that a run may name, each with its address | a run has no tool but the built-in ones |
 | `sleipnir.origin.clients` | the programs that may name an origin: the id of the client of each key, with a short name for the program. Each name has origins of its own | no create may name an origin |
@@ -531,7 +533,9 @@ A run always ends, and its last entry says why. When it ends, every call of the 
 | `stopped` | `minutes` | 30 minutes of running time. The time after an end, the wait for a person, a crash and a sleep do not count |
 | `stopped` | `model_calls` | 300 calls of the model in the whole run. A call that was lost counts |
 | `stopped` | `loop` | The same tool was called five times in a row with the same arguments |
-| `stopped` | `ceiling` | A spending limit was reached |
+| `stopped` | `ceiling` | The spending limit of the run was reached |
+| `stopped` | `ceiling_shared` | A spending limit was reached that the run shares with others, such as that of a team |
+| `failed` | `no_ceiling` | The gateway does not hold the run to the spending limit that it was given |
 | `stopped` | `person`, `place` | A person, or the place where the run lives, stopped it |
 | `failed` | `cut_off` | An answer was cut off, and so were the three that should have gone on from it |
 | `failed` | `model_refused`, `model_unavailable` | The model refused to answer, or could not be reached |
@@ -539,7 +543,7 @@ A run always ends, and its last entry says why. When it ends, every call of the 
 | `failed` | `resume_loop`, `older_copy` | See "After a crash" |
 | `failed` | `policy`, `guard` | The policy or a guard forbids what the run needs |
 
-`ceiling`, `place`, `model_unavailable` and `guard` have their names, but nothing gives them yet.
+`place`, `model_unavailable` and `guard` have their names, but nothing gives them yet.
 
 `Create.Limits` can lower the limits and never raise them. They are checked between two steps, and the time and the signals of a person also every ten seconds while a tool or the model works.
 
