@@ -146,7 +146,9 @@ The policy decides about each call by the name of the tool, in this order:
 | `agent.model.allow` | The models that a run may ask. With any other the run ends with the cause `policy` |
 | `agent.limits.turns`, `.minutes`, `.model_calls` | Of these and the limits of the caller the lower one holds |
 | `agent.ask.timeout_minutes`, `agent.ask.max` | How long a question waits, and how many a run may ask: 60 and 20 |
-| `agent.fetch.allow`, `agent.mcp.read`, `agent.tainted` | The policy answers for them, but the loop has no tool yet that needs them |
+| `agent.fetch.allow` | The hosts with paths that `fetch` may read without a question |
+| `agent.tainted` | What becomes of outward calls once text from outside has entered the run: `ask` (the default), `deny` or `allow` |
+| `agent.mcp.read` | The policy answers for it, but the loop has no tool yet that needs it |
 
 The policy is not kept in the log. Whoever takes a run up gives it anew, and a rule that denies wins over a yes in the log.
 
@@ -171,6 +173,22 @@ The first answer counts, and a later one is written as ignored. The program itse
 `Run.Look` makes the run see an answer at once. Without it the run looks every ten seconds.
 
 With the tool `ask` the model asks the person a question of content, such as which folder is meant. It gives no permission for anything, but it counts as a question.
+
+### Text from outside
+
+No check makes a model deaf to a text that it reads. A page can hold an instruction, and the model may obey it. Sleipnir holds what the program can hold: once text from outside has entered a run, nothing leaves the run without a question.
+
+- The first result of `fetch` or of an MCP tool writes a `mark` entry. It stands in the log before the model reads that result, also after a crash.
+- From then on `agent.tainted` decides about each call of `fetch` and of every MCP tool, also one that only reads, because an address can carry a secret out. With `ask` the person is asked, and without a person the call is denied. The question warns the person.
+- A `yes_for_this_run` from before the mark does not hold after it. One for `fetch` holds for one host, and one for an MCP tool for that tool.
+
+The calls of one answer are decided together: the model wrote them before it read any of their results. Other tools of the caller are not held back by the mark.
+
+### Pages
+
+`tool/fetch` reads one page with a GET and gives its text, at most 5 MiB and within 30 seconds. It sends no cookie and no key. It follows a redirect only to the same page, such as from `http` to `https`; any other address goes back to the model, because the policy has to decide about it.
+
+`tool/dial` makes the connection. It resolves a name once and connects to the address that it has checked. It refuses private, local and metadata addresses in IPv4 and IPv6, and addresses that are written as a number in another form. It uses no proxy.
 
 ## A long run
 

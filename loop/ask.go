@@ -28,24 +28,16 @@ const (
 	textTooMany   = "This call needs the yes of a person, and this run may not ask again. It was not run."
 )
 
-// decide says what the policy makes of a tool. The two tools of the loop itself reach nothing outside the run, so they
-// need no rule, but a rule can take them away.
-func (r *Run) decide(name string) policy.Decision {
-	if name == tool.ReadResultName || name == tool.AskName {
-		if d, named := r.cfg.Policy.Rule(name); named {
-			return d
-		}
-		return policy.Allow
-	}
-	return r.cfg.Policy.Tool(name, r.person)
-}
+// isOwn names the tools of the loop itself. They reach nothing outside the run, so they need no rule, but a rule can take
+// them away.
+func isOwn(name string) bool { return name == tool.ReadResultName || name == tool.AskName }
 
 // permit decides about a call that has not begun, and asks the person if it must. It gives the text for a call that is
 // denied, and nothing for one that may run. others are the calls in flight: a run that asks holds nothing.
 func (r *Run) permit(ctx context.Context, others *sync.WaitGroup, ref log.CallRef, b log.Block) (string, error) {
-	d := r.decide(b.Tool)
-	if d == policy.Deny {
-		return textForbidden, nil
+	v := r.judgeCall(b.Tool, b.Args)
+	if v.Decision == policy.Deny {
+		return v.why, nil
 	}
 	ask, at, answer := r.question(ref)
 	content := b.Tool == tool.AskName
@@ -58,10 +50,13 @@ func (r *Run) permit(ctx context.Context, others *sync.WaitGroup, ref log.CallRe
 				return "", nil // the tool tells the model
 			}
 			ask.Touches = question
-		case d == policy.Allow || r.standing(b.Tool):
+		case v.Decision == policy.Allow || r.standing(b.Tool, v):
 			return "", nil
 		default:
 			ask.Touches, ask.Args = touches(r.tools[b.Tool], b.Args), b.Args
+			if v.marked {
+				ask.Touches = touchMarked + ask.Touches
+			}
 		}
 		others.Wait()
 		if err := r.mayCall(); err != nil {
@@ -135,15 +130,23 @@ func (r *Run) question(ref log.CallRef) (ask *log.Ask, at time.Time, answer *log
 	return ask, at, answer
 }
 
-// standing says whether the person has said yes to a tool for the whole run.
-func (r *Run) standing(name string) bool {
-	tools := map[string]string{}
-	for _, e := range r.Entries() {
+// standing says whether the person has said yes for the whole run to calls like this one. After the mark only a yes from
+// after it counts.
+func (r *Run) standing(name string, v verdict) bool {
+	entries := r.Entries()
+	from := uint64(0)
+	if v.marked {
+		from = markedAt(entries)
+	}
+	asks := map[string]*log.Ask{}
+	for _, e := range entries[from:] {
 		switch body := e.Body.(type) {
 		case *log.Ask:
-			tools[body.Ask] = body.Tool
+			asks[body.Ask] = body
 		case *log.Answer:
-			if body.Verdict == log.VerdictYesForRun && !body.Ignored && tools[body.Ask] == name {
+			ask := asks[body.Ask]
+			if body.Verdict == log.VerdictYesForRun && !body.Ignored && ask != nil && ask.Tool == name &&
+				r.judgeCall(name, ask.Args).target == v.target {
 				return true
 			}
 		}
