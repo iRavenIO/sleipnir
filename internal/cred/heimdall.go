@@ -33,8 +33,8 @@ const (
 	maxAnswer = 64 << 10
 )
 
-// scopes are all that a run may do in Odin: ask a model.
-var scopes = []string{"huginn.call"}
+// scopes are all that a run may do in Odin: ask a model, and tell Saga of its work.
+var scopes = []string{"huginn.call", "saga.ingest"}
 
 // Credential is a token and when it ends.
 type Credential struct {
@@ -109,8 +109,18 @@ func (h *Heimdall) call(ctx context.Context, method, path string, body, into any
 	return fmt.Errorf("%w: status %d", ErrAway, res.StatusCode)
 }
 
-// For makes a credential for a run. subject is the token of its user, or the credential that the run has.
+// For makes a credential for a run. subject is the token of its user, or the credential that the run has. Without the right
+// to tell Saga it is one for the model alone.
 func (h *Heimdall) For(ctx context.Context, run, subject string) (Credential, error) {
+	c, err := h.with(ctx, run, subject, scopes)
+	var refused *Refused
+	if errors.As(err, &refused) && refused.Code == "forbidden" {
+		return h.with(ctx, run, subject, scopes[:1])
+	}
+	return c, err
+}
+
+func (h *Heimdall) with(ctx context.Context, run, subject string, scopes []string) (Credential, error) {
 	asked := time.Now()
 	var got struct {
 		Token   string `json:"token"`

@@ -37,6 +37,7 @@ import (
 	"github.com/iRavenIO/sleipnir/door/standin"
 	"github.com/iRavenIO/sleipnir/internal/cred"
 	"github.com/iRavenIO/sleipnir/internal/runs"
+	"github.com/iRavenIO/sleipnir/internal/trace"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/log/objstore"
 	"github.com/iRavenIO/sleipnir/loop"
@@ -49,6 +50,16 @@ import (
 const asWorker = "SLEIPNIR_TEST_AS_WORKER"
 
 func TestMain(m *testing.M) {
+	if address := os.Getenv(asProgram); address != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		err := beProgram(ctx, address)
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if dir := os.Getenv(asWorker); dir != "" {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 		err := run(ctx, Work, func(p *program) error {
@@ -60,8 +71,8 @@ func TestMain(m *testing.M) {
 			}
 			w := p.newWorker()
 			equip := w.Equip
-			w.Equip = func(ctx context.Context, user string, start *log.Start, store log.Store) (loop.Config, error) {
-				cfg, err := equip(ctx, user, start, store)
+			w.Equip = func(ctx context.Context, user string, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error) {
+				cfg, err := equip(ctx, user, start, store, spans)
 				cfg.Tools, cfg.Policy.Tools = testTools(dir), policy.Tools{Allow: []string{"send", "look"}}
 				return cfg, err
 			}
@@ -127,6 +138,7 @@ type scene struct {
 	tenant, dir string
 	user        string // whose runs these are
 	model       *standin.Server
+	saga        *saga
 	table       *runs.Table
 	creds       *cred.Keeper
 	logs        *runs.Logs
@@ -138,6 +150,8 @@ func (w *world) scene(t *testing.T, steps ...standin.Step) *scene {
 	t.Helper()
 	s := &scene{world: w, tenant: ids.New("tnt"), user: ids.New("usr"), dir: t.TempDir(), model: standin.New(steps...)}
 	mux := http.NewServeMux()
+	s.saga = &saga{from: map[string]bool{}}
+	mux.Handle("/saga/v1/spans", s.saga)
 	mux.Handle("/huginn/", http.StripPrefix("/huginn", s.model))
 	w.heimdall.on(mux)
 	server := httptest.NewServer(mux)
@@ -621,6 +635,7 @@ func TestWorkers(t *testing.T) {
 			s.becomes(t, s.create(t), runs.Ended, loop.CauseDone, 30*time.Second)
 		})
 	})
+	t.Run("one run from its create to its end, and a user who is deleted", w.wholeWay)
 }
 
 // read gives an answer that may hold the text of a run.

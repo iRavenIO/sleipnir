@@ -67,13 +67,19 @@ func newWorld(t *testing.T) *world {
 		switch {
 		case w.code == "away":
 			rw.WriteHeader(http.StatusBadGateway)
+		case w.code == "no saga" && len(in.Scopes) == 1:
+			rw.WriteHeader(http.StatusCreated)
+			fmt.Fprint(rw, `{"token":"token-1","expires_in":3600}`)
+		case w.code == "no saga":
+			rw.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(rw, `{"error":{"code":"forbidden","message":"m"}}`)
 		case w.code != "":
 			rw.WriteHeader(http.StatusForbidden)
 			fmt.Fprintf(rw, `{"error":{"code":%q,"message":"m"}}`, w.code)
 		case r.Method == http.MethodDelete:
 			rw.WriteHeader(http.StatusNoContent)
 		default:
-			if in.Run != "run_1" || in.Minutes != 60 || fmt.Sprint(in.Scopes) != "[huginn.call]" {
+			if in.Run != "run_1" || in.Minutes != 60 || fmt.Sprint(in.Scopes) != "[huginn.call saga.ingest]" {
 				t.Errorf("asked %+v", in)
 			}
 			rw.WriteHeader(http.StatusCreated)
@@ -99,8 +105,10 @@ func TestPass(t *testing.T) {
 		err   error
 		asked string
 	}{
-		"good for long":             {left: 40 * time.Minute, token: "old"},
-		"renewed in time":           {left: 10 * time.Minute, token: "token-1", asked: "POST /heimdall/v1/run-credentials old"},
+		"good for long":   {left: 40 * time.Minute, token: "old"},
+		"renewed in time": {left: 10 * time.Minute, token: "token-1", asked: "POST /heimdall/v1/run-credentials old"},
+		"renewed for the model alone": {left: 10 * time.Minute, code: "no saga", token: "token-1",
+			asked: "POST /heimdall/v1/run-credentials old,POST /heimdall/v1/run-credentials old"},
 		"refused, and good":         {left: 10 * time.Minute, code: "invalid_grant", token: "old", asked: "POST /heimdall/v1/run-credentials old"},
 		"nobody answers, and good":  {left: 10 * time.Minute, code: "away", token: "old", asked: "POST /heimdall/v1/run-credentials old"},
 		"ended":                     {left: -time.Second, err: ErrNone},
@@ -129,7 +137,7 @@ func TestPass_TakesTheNewerOne(t *testing.T) {
 	w := newWorld(t)
 	w.has("old", 10*time.Minute)
 	p := w.Pass("run_1")
-	p.now = Credential{Token: "old", Ends: w.ends}
+	p.held = Credential{Token: "old", Ends: w.ends}
 	w.has("new", time.Hour)
 	if token, err := p.Token(t.Context()); token != "new" || err != nil || len(w.asked) != 0 {
 		t.Fatalf("%q, %v, asked %v", token, err, w.asked)
@@ -167,7 +175,9 @@ func TestDoor(t *testing.T) {
 	var token string
 	var sent []http.Header
 	var fails error
-	d := w.Pass("run_1").Door(func(with string) door.Door {
+	pass := w.Pass("run_1")
+	pass.Now = func() (string, string) { return "the trace", "the span" }
+	d := pass.Door(func(with string) door.Door {
 		token = with
 		return doorFunc(func(opt door.Options) error { sent = append(sent, opt.Header); return fails })
 	})
@@ -178,8 +188,8 @@ func TestDoor(t *testing.T) {
 		}
 	}
 	h := sent[0]
-	if token != "old" || h.Get("odin-tag-run") != "run_1" || h.Get("odin-session-id") != "run_1" || len(h.Get("odin-trace-id")) != 32 ||
-		len(h.Get("odin-parent-id")) != 16 || h.Get("X-Own") != "1" || len(given) != 1 {
+	if token != "old" || h.Get("odin-tag-run") != "run_1" || h.Get("odin-session-id") != "run_1" || h.Get("odin-trace-id") != "the trace" ||
+		h.Get("odin-parent-id") != "the span" || h.Get("X-Own") != "1" || len(given) != 1 {
 		t.Errorf("token %q, header %v, given %v", token, h, given)
 	}
 	if fmt.Sprint(sent[0]) != fmt.Sprint(sent[1]) {

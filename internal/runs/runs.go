@@ -136,6 +136,27 @@ func (t *Table) List(ctx context.Context, user, before string, limit int) ([]Run
 	return t.read(rows)
 }
 
+// Of gives up to 100 runs of a user by their ids, from the one after the id after, in whatever phase they are.
+func (t *Table) Of(ctx context.Context, user, after string) ([]string, error) {
+	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id FROM sleipnir_runs WHERE tenant_id = ? AND user_id = ? AND id > ? ORDER BY id LIMIT 100",
+		Args: []any{t.Tenant, user, after}})
+	if err != nil {
+		return nil, err
+	}
+	return firsts(rows)
+}
+
+func firsts(rows *rq.Rows) (out []string, err error) {
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
 // ErrActive says that a worker holds the run.
 var ErrActive = errors.New("the run is at work")
 
@@ -181,13 +202,5 @@ func (t *Table) Leftover(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, nil
+	return firsts(rows)
 }

@@ -1,10 +1,20 @@
 # Sleipnir
 
-The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
+The runtime of Odin: it runs the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. It works with files in a folder. The command `sleipnir run` is one run in one process. `sleipnir api` makes runs for a portal, and `sleipnir work` takes their turns. The rest of this page says what Sleipnir is going to do.
+It is two things. A program can hold the loop itself, as a Go library or with the command `sleipnir run`. Or a portal asks the service: `sleipnir api` makes the runs, and `sleipnir work` takes their turns.
 
-## What it will do
+**There is no release yet.** The first one is a loop for a chat:
+
+| | The service | The library and the command |
+|---|---|---|
+| Tools of MCP servers, questions to a person, a stream to follow, messages to a run at work | yes | yes |
+| Files, scripts, subagents | no | yes |
+| A shell | no | no |
+
+**Stored forms have numbers.** Until the first release the number of the request form (`loop.Fmt`) stays 1, because nobody holds a stored log. From then on every change of a stored form raises its number, also the change of a fixed text in a request. A program that does not know a number says so and does not guess.
+
+## What it does
 
 - Run the loop: ask the model, use a tool, read the result, go on.
 - Keep limits on turns, time and money, and stop or steer a run while it works.
@@ -225,13 +235,25 @@ An event `gap` ends the stream: `{"type":"gap","after":12}`. Ask again with that
 
 ### What a run may do in Odin
 
-A run works on after the token of its user has ended. So each run gets a credential of its own from Heimdall, which acts for that user and can only ask a model (`huginn.call`).
+A run works on after the token of its user has ended. So each run gets a credential of its own from Heimdall, which acts for that user. It can ask a model (`huginn.call`) and send spans (`saga.ingest`), and nothing else.
 
 - **The user gives it, by sending something.** A create, a message and an answer carry the user's token, and with it the service asks Heimdall for a credential for that one run. A key of the installation that names a user has no such token, so it cannot make a run.
 - **It lasts 60 minutes, and the worker renews it while the run works.** Heimdall refuses that 24 hours after the user last sent something.
 - **A run whose credential has ended waits**, with the cause `credential`. The next message or answer opens it again.
 - **It is stored sealed**, and only a worker can open it. It is ended a minute after the run has ended, and at once when the run is deleted.
-- **Each call of a model names the run** as `odin-tag-run` and `odin-session-id`, and a trace in `odin-trace-id` and `odin-parent-id`.
+- **Each call of a model names the run** as `odin-tag-run` and `odin-session-id`, and the span to which it belongs in `odin-trace-id` and `odin-parent-id`.
+
+### The spans of a run
+
+A worker tells [Saga](https://github.com/iRavenIO/saga) what a run did: one span of the kind `agent` for the run, one `step` for each turn and one `tool` for each call. They hold names, times, ids and how it ended, and no text of the run.
+
+- **They come from the log alone**, their ids too. So a run that another worker takes over keeps its trace, and a span that is sent twice is one.
+- **A run that goes on after its end or after an answer begins a new trace.** Its first span names the one before in `odin_link`, as `<trace>/<span>`.
+- **A run never waits for Saga.** Spans that cannot be sent are dropped. `/metrics` counts them as `sleipnir_spans_dropped_total`, and a line of the log names the run (`run.spans_dropped`). That also happens in an installation without Saga, and with a key that lacks `run:saga.ingest`.
+
+### When a user is deleted
+
+The service hears that from Heimdall. It stops the runs of that user that are at work, and removes all of them with their rows and their logs. While a store is away it tries again.
 
 ### After a backup was put back
 
@@ -252,7 +274,7 @@ An administrator then chooses a model in Odin's settings and gives the service i
 | Setting | Holds | Without it |
 |---|---|---|
 | `sleipnir.model.name`, `.door`, `.window` | the model, its interface, and how many tokens it can hold | no run is made |
-| `sleipnir.runs.key` | the key of the service at Heimdall, sealed: a key of the installation that belongs to a key client and has the scopes `heimdall.run.issue` and `run:huginn.call` | no run is made |
+| `sleipnir.runs.key` | the key of the service at Heimdall, sealed: a key of the installation that belongs to a key client and has the scopes `heimdall.run.issue` and `run:huginn.call`, and `run:saga.ingest` for the spans | no run is made |
 | `sleipnir.work.max_runs` | how many runs one copy of the worker holds | 200 |
 | `sleipnir.tools.servers` | the MCP servers that a run may name, each with its address | a run has no tool but the built-in ones |
 | `sleipnir.limits.turns`, `.minutes`, `.model_calls` | the most that a run can have | 50, 30 and 300 |

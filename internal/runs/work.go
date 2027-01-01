@@ -20,15 +20,7 @@ func (t *Table) ids(ctx context.Context, where string, args ...any) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, nil
+	return firsts(rows)
 }
 
 // Due gives runs that wait for a worker, the oldest first.

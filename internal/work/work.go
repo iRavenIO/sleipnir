@@ -20,6 +20,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/internal/cred"
 	"github.com/iRavenIO/sleipnir/internal/runs"
+	"github.com/iRavenIO/sleipnir/internal/trace"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop"
 )
@@ -75,7 +76,9 @@ type Worker struct {
 	Max func() int
 	// Equip gives the door, the tools and the policy of a run from the first entry of its log. The worker fills in the
 	// rest.
-	Equip func(ctx context.Context, user string, start *log.Start, store log.Store) (loop.Config, error)
+	Equip func(ctx context.Context, user string, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error)
+	// Trace sends the spans of a run until ctx ends. Without it they go nowhere.
+	Trace func(ctx context.Context, run string, spans *trace.Run)
 	// EndCredential ends what a run shows at the other products of Odin.
 	EndCredential func(ctx context.Context, run string) error
 	// Program is the version that a log names.
@@ -278,6 +281,10 @@ func (w *Worker) hold(ctx context.Context, id string, h *hold, got runs.Taken) {
 
 	events := newOutbox(id, got.User, got.Seq)
 	w.work.Go(func() { w.keepSending(held, events) })
+	spans := trace.New(id)
+	if w.Trace != nil {
+		w.work.Go(func() { w.Trace(held, id, spans) })
+	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveIn)
 		defer cancel()
@@ -287,7 +294,7 @@ func (w *Worker) hold(ctx context.Context, id string, h *hold, got runs.Taken) {
 	var failing time.Time
 	for {
 		began := time.Now()
-		out, err := w.goOn(held, id, h, got, events)
+		out, err := w.goOn(held, id, h, got, events, spans)
 		if err == nil {
 			if got.Told = w.settle(held, id, h, got.Told, out); got.Told == 0 {
 				return
@@ -340,7 +347,7 @@ func (w *Worker) settle(held context.Context, id string, h *hold, told int64, o 
 
 // goOn takes the run up from its log and gives how it is left. An error says that it has not come to an end and does not
 // wait for a person.
-func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, events *outbox) (runs.Outcome, error) {
+func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, events *outbox, spans *trace.Run) (runs.Outcome, error) {
 	var out runs.Outcome
 	store, err := w.Open(ctx, id, got.Key)
 	if err != nil {
@@ -354,11 +361,12 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, e
 		return out, loop.ErrNoRun
 	}
 	events.see(entries...)
+	spans.Replay(entries)
 	start, ok := entries[0].Body.(*log.Start)
 	if !ok {
 		return out, fmt.Errorf("%w: it does not begin with start", loop.ErrLog)
 	}
-	cfg, err := w.Equip(ctx, got.User, start, store)
+	cfg, err := w.Equip(ctx, got.User, start, store, spans)
 	if err != nil {
 		return out, err
 	}
@@ -368,7 +376,7 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, e
 			return out, err
 		}
 	}
-	told := w.relay(ctx, id, h, store, seal, events)
+	told := w.relay(ctx, id, h, store, seal, events, spans)
 	cfg.Emit = told.hear
 	cfg.Store, cfg.Keeper, cfg.Program, cfg.LeaveAtAsk = told, w.Table, w.Program, true
 	// The text can hold anything.
@@ -384,9 +392,11 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, e
 	var waits *loop.Waits
 	switch {
 	case errors.As(err, &waits):
+		spans.Rest()
 		out.State, out.Due = runs.Waiting, waits.Until
 		return out, nil
 	case errors.Is(err, cred.ErrNone):
+		spans.Rest()
 		return noCredential(out), nil
 	case err != nil:
 		return out, err
