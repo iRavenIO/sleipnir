@@ -55,7 +55,7 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: it does not begin with start", ErrLog)
 	}
-	r.id, r.model, r.person, r.limits, r.window = start.Run, start.Model, start.Person, start.Limits, start.Window
+	r.id, r.model, r.person, r.limits, r.window = start.Run, start.Model, start.Person, r.lower(start.Limits), start.Window
 	for _, e := range entries {
 		r.remember(e)
 	}
@@ -84,13 +84,15 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 }
 
 // resumes counts how often the run was taken up since anything came of it. A model call that began does not count as
-// something, because it may be what stops the program.
+// something, because it may be what stops the program. While a question is open the run only waits, so then none counts.
 func (r *Run) resumes() int {
 	n := 0
+	var o openEntries
 	for _, e := range r.entries {
+		o.see(e)
 		switch body := e.Body.(type) {
 		case *log.Resume:
-			if body.Slept == 0 {
+			if body.Slept == 0 && len(o.asks) == 0 {
 				n++
 			}
 		case *log.Assistant, *log.Compact, *log.ToolEnd, *log.User, *log.Answer:

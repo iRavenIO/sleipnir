@@ -39,6 +39,12 @@ func fillLimits(l log.Limits) (log.Limits, error) {
 	return l, nil
 }
 
+// lower gives the lower one of each limit, that of the policy or that of the run.
+func (r *Run) lower(l log.Limits) log.Limits {
+	l.Turns, l.Minutes, l.ModelCalls = r.cfg.Policy.Limits.Lower(l.Turns, l.Minutes, l.ModelCalls)
+	return l
+}
+
 // All that is counted here is read from the log, so a run that is taken up goes on with the same numbers.
 
 // rests says whether a run with these entries does not work now: it has ended, or it waits for a person.
@@ -151,6 +157,8 @@ func (r *Run) mayCall() error {
 // mayAsk says whether the model may be asked now.
 func (r *Run) mayAsk() error {
 	switch {
+	case !r.cfg.Policy.MayUse(r.model):
+		return &endError{CausePolicy}
 	case r.calls >= r.limits.ModelCalls:
 		return &endError{CauseModelCalls}
 	case turns(r.entries) >= r.limits.Turns:

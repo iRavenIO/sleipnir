@@ -13,6 +13,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
 )
 
@@ -64,7 +65,7 @@ func (r *Run) Go(ctx context.Context) (*log.End, error) {
 			if ctx.Err() != nil {
 				return r.Ended(), nil // no time to look for another message
 			}
-		case errors.Is(cause, errSignal): // whatever was in flight is closed, and the signal is taken next
+		case errors.Is(err, errSignal), errors.Is(cause, errSignal): // whatever was in flight is closed, and the signal is taken next
 		case errors.Is(err, errSlept), errors.Is(cause, errSlept):
 			// Whoever was on the other side of a call has given up long ago. The calls are closed, and the run goes on. In
 			// a run that has ended nothing was in flight, and its end stays the last entry until a message opens it.
@@ -187,15 +188,19 @@ func (r *Run) takeItems(ctx context.Context) error {
 				}
 				continue
 			}
-			switch body.(type) {
+			switch answer := body.(type) {
 			case *log.User:
 				err = r.accept(ctx)
 			case *log.Signal:
 				if r.Ended() != nil {
 					body = nil // there is nothing to stop
 				}
-			default:
-				continue // an answer has its own reader
+			case *log.Answer:
+				if r.Ended() != nil {
+					body = nil // there is nothing to decide
+				} else {
+					body = r.judge(answer)
+				}
 			}
 			if err == nil && body != nil {
 				_, err = r.append(ctx, body)
@@ -275,9 +280,20 @@ func (r *Run) skip(ctx context.Context, ref log.CallRef, text string) error {
 	return err
 }
 
+func (r *Run) deny(ctx context.Context, ref log.CallRef, text string) error {
+	end := &log.ToolEnd{For: &ref, Outcome: log.OutcomeDenied}
+	if err := r.setText(ctx, end, text); err != nil {
+		return err
+	}
+	_, err := r.append(ctx, end)
+	return err
+}
+
 // runCalls runs the calls of an answer in their order. Calls of the class read that stand next to each other run side by
 // side. Every other call runs alone: what stands before it is over, and what stands behind it has not begun. So a call
 // sees what the earlier ones did, whatever the machine does.
+//
+// The policy decides about each call when its turn comes, so a yes for the whole run holds for the calls behind it.
 //
 // A call that started before a crash runs again under its old name if it changes nothing or guards itself. Any other is
 // unknown: nobody can tell a call that never ended from one whose end was not written.
@@ -291,6 +307,20 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 			continue
 		}
 		t, known := r.tools[b.Tool]
+		if _, begun := a.started[ref]; !begun && known && isObject(b.Args) {
+			if ctx.Err() != nil {
+				if ask, _, answer := r.question(ref); ask != nil && answer == nil {
+					return ctx.Err() // only a signal or the end of the run closes an open question
+				}
+			} else if text, err := r.permit(ctx, &wg, ref, b); err != nil {
+				return err
+			} else if text != "" {
+				if err := r.deny(ctx, ref, text); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		read := t.effect == log.EffectRead
 		if read {
 			slots <- struct{}{}
@@ -298,7 +328,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 			wg.Wait()
 		}
 		if start, ok := a.started[ref]; ok {
-			if ctx.Err() != nil || t.effect != start.effect || t.effect == log.EffectOnce {
+			if ctx.Err() != nil || t.effect != start.effect || t.effect == log.EffectOnce || r.decide(b.Tool) == policy.Deny {
 				if err := r.lose(ctx, start); err != nil {
 					return err
 				}

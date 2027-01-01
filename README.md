@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It asks no person yet, and there is no program to start. The rest of this page says what Sleipnir is going to do.
+**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. There is no program to start yet. The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -126,6 +126,52 @@ Each call has a name of its own, `<run>/<number of its entry>`. A `tool_start` s
 
 A message for a run waits in its inbox as `{"kind":"user","body":{"text":"hello"}}`. The loop takes it before the next question to the model, never between a question and its answer.
 
+## What a run may do
+
+`Config.Policy` says what a run may do. The caller gives it as a Go struct, already merged and checked. Its zero value allows no model, and no tool without a question.
+
+The policy decides about each call by the name of the tool, in this order:
+
+| Rule | Key | What happens |
+|---|---|---|
+| Deny | `agent.tools.deny`, or a tool of a server that `agent.mcp.allow` does not name | The call does not run |
+| Ask | `agent.tools.ask` | The person is asked |
+| Allow | `agent.tools.allow` | The call runs |
+| No rule | | The person is asked. Without a person the call does not run |
+
+`mcp__<server>__*` names all tools of one server. No rule looks at the text of an argument. The run's own tools `read_result` and `ask` need no rule, but a rule can deny them.
+
+| Key | What it does |
+|---|---|
+| `agent.model.allow` | The models that a run may ask. With any other the run ends with the cause `policy` |
+| `agent.limits.turns`, `.minutes`, `.model_calls` | Of these and the limits of the caller the lower one holds |
+| `agent.ask.timeout_minutes`, `agent.ask.max` | How long a question waits, and how many a run may ask: 60 and 20 |
+| `agent.fetch.allow`, `agent.mcp.read`, `agent.tainted` | The policy answers for them, but the loop has no tool yet that needs them |
+
+The policy is not kept in the log. Whoever takes a run up gives it anew, and a rule that denies wins over a yes in the log.
+
+### A question to the person
+
+A question is an `ask` entry: an id, the tool, one sentence about what the call will touch, and the arguments. A tool with a method `Touches` writes that sentence itself. While the run waits, none of its calls is in flight, and the wait is no running time.
+
+`Config.Asker` is told of each question; the library shows nothing itself. The answer comes through the inbox:
+
+```json
+{"kind":"answer","body":{"ask":"sla_...","verdict":"yes","by":"person","words":"Only this once."}}
+```
+
+| Answer | What it means |
+|---|---|
+| `yes` | This call runs |
+| `yes_for_this_run` | This call runs, and so does every later one of the same tool in this run |
+| `no` | The call is denied. The model reads the words, if there are any |
+
+The first answer counts, and a later one is written as ignored. The program itself says `no` by `timeout` when nobody answers in time, by `limit` after the last question that the run may ask, and by `nobody` when no person is there.
+
+`Run.Look` makes the run see an answer at once. Without it the run looks every ten seconds.
+
+With the tool `ask` the model asks the person a question of content, such as which folder is meant. It gives no permission for anything, but it counts as a question.
+
 ## A long run
 
 The window of a model is the number of tokens that it can hold at once. `Create.Window` names it. Without it a run is never made shorter; the smallest that a run takes is 32,000.
@@ -163,7 +209,7 @@ A run always ends, and its last entry says why. When it ends, every call of the 
 | `failed` | `resume_loop`, `older_copy` | See "After a crash" |
 | `failed` | `policy`, `guard` | The policy or a guard forbids what the run needs |
 
-`ceiling`, `place`, `model_unavailable`, `policy` and `guard` have their names, but nothing gives them yet.
+`ceiling`, `place`, `model_unavailable` and `guard` have their names, but nothing gives them yet.
 
 `Create.Limits` can lower the limits and never raise them. They are checked between two steps, and the time and the signals of a person also every ten seconds while a tool or the model works.
 
@@ -183,7 +229,8 @@ A person stops a run with `{"kind":"signal","body":{"signal":"stop"}}` in its in
 | A `read` call without an end | It runs again |
 | A `repeat` call without an end | It runs again under the same name, so its guard knows it |
 | A `once` call without an end | It is not run again. Its outcome is `unknown`, and the model is told to check |
-| A call that never began | It runs now |
+| A question to the person without an answer | The run waits on, and the `Asker` of the new program is told of it |
+| A call that never began | The policy decides about it, and then it runs |
 
 The program cannot tell a call that never ended from one whose end was not written, and it does not claim to. A run that is taken up three times at the same step ends as `failed` with the cause `resume_loop`.
 

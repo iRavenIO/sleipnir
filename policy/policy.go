@@ -1,0 +1,77 @@
+// Package policy says what an agent may do. It decides about names and numbers alone and never about the text of an
+// argument, because a model can write the same thing in many ways.
+package policy
+
+import "time"
+
+// The questions of a run whose policy names no numbers.
+const (
+	defaultTimeout = 60
+	defaultMax     = 20
+)
+
+// Policy is what holds for one run. The caller gives it merged and checked. The zero value is the strict one: it allows
+// no model, and no tool without a question.
+type Policy struct {
+	Tools     Tools
+	Fetch     Fetch
+	MCP       MCP
+	Model     Model
+	Limits    Limits
+	Questions Questions
+	Tainted   Decision // agent.tainted: what becomes of outward calls once text from outside has entered the run. Empty is Ask
+}
+
+// Tools holds names of tools. mcp__<server>__* names all tools of one server.
+type Tools struct {
+	Deny  []string // agent.tools.deny
+	Ask   []string // agent.tools.ask
+	Allow []string // agent.tools.allow
+}
+
+// Fetch holds what the tool fetch may read.
+type Fetch struct {
+	// Allow is agent.fetch.allow: hosts, each with a path or without one, such as example.org/docs. A path holds for
+	// itself and for all below it.
+	Allow []string
+}
+
+// MCP holds what a run may do with servers of the Model Context Protocol.
+type MCP struct {
+	Allow []string // agent.mcp.allow: names of servers. A tool of any other server is denied
+	Read  []string // agent.mcp.read: whole names of tools that are taken as changing nothing
+}
+
+// Model holds the models that a run may ask.
+type Model struct {
+	Allow []string // agent.model.allow
+}
+
+// Limits are agent.limits. A limit of 0 is none, and then that of the caller holds.
+type Limits struct {
+	Turns      int
+	Minutes    int
+	ModelCalls int
+}
+
+// Questions says how a run may ask the person.
+type Questions struct {
+	TimeoutMinutes int // agent.ask.timeout_minutes: after it the answer is no. 0 is 60
+	Max            int // agent.ask.max: how many questions a run has. 0 is 20
+}
+
+// Timeout is how long a question waits for its answer.
+func (q Questions) Timeout() time.Duration {
+	if q.TimeoutMinutes == 0 {
+		return defaultTimeout * time.Minute
+	}
+	return time.Duration(q.TimeoutMinutes) * time.Minute
+}
+
+// Most is how many questions a run may ask.
+func (q Questions) Most() int {
+	if q.Max == 0 {
+		return defaultMax
+	}
+	return q.Max
+}
