@@ -46,7 +46,7 @@ func (r *Run) isOutward(name string) bool {
 func (r *Run) judgeCall(name, args string) verdict {
 	v := verdict{Decision: r.cfg.Policy.Tool(name, r.person), why: textForbidden, target: name}
 	rule, named := r.cfg.Policy.Rule(name)
-	if isOwn(name) && !named {
+	if r.isOwn(name) && !named {
 		v.Decision = policy.Allow
 	}
 	if reacher, ok := r.tools[name].Tool.(Reacher); ok {

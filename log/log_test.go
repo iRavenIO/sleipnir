@@ -34,6 +34,7 @@ func testStart(run string) *Start {
 func allKinds() []Body {
 	child := testStart(testRun)
 	child.Parent = &Parent{Run: testRun, Seq: 9, Depth: 1}
+	child.Hidden = []ToolRef{{"mcp__a__b", testDigest}}
 	return []Body{
 		child,
 		&User{Item: testItem, Text: "a task with \u2028, <b>, \x00 and \"quotes\""},

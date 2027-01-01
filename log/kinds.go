@@ -95,6 +95,8 @@ type Start struct {
 	System1 string    `json:"system1"`
 	System2 []string  `json:"system2"`
 	Tools   []ToolRef `json:"tools"`
+	// Hidden are tools that the model does not read in its list but can look for.
+	Hidden []ToolRef `json:"hidden,omitzero"`
 	// Policies are the digests of the policy documents that the run was started with.
 	Policies []string `json:"policies"`
 }
@@ -123,7 +125,7 @@ func (*Start) Kind() Kind { return KindStart }
 
 func (b *Start) check(uint64) error {
 	digests := slices.Concat([]string{b.System1}, b.System2, b.Policies)
-	for _, t := range b.Tools {
+	for _, t := range slices.Concat(b.Tools, b.Hidden) {
 		if err := need("tools.name", t.Name); err != nil {
 			return err
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool/host"
+	"github.com/iRavenIO/sleipnir/tool/mcp"
 )
 
 // settings are what the flags of run say. Nothing else says anything: no file in the work folder, no variable.
@@ -45,6 +46,7 @@ type settings struct {
 	answer        *log.Answer
 	change        *log.Model // the flags name another model than the run has
 	host          []host.Spec
+	mcp           []mcp.Server
 	points        []string // where the program that starts this one has a say
 }
 
@@ -60,7 +62,7 @@ func (l *list) Set(s string) error { *l = append(*l, s); return nil }
 func readFlags(args []string, errs io.Writer) (settings, error) {
 	var s settings
 	var taskFile, keyFile, policyFile, input, onAsk, answer, words, hostFile, points string
-	var system, read list
+	var system, read, servers list
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	f.SetOutput(errs)
 	f.StringVar(&s.task, "task", "", "what the run is to do")
@@ -88,6 +90,7 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	f.StringVar(&answer, "answer", "", "<id>=yes or <id>=no: the answer to the question with which the program left")
 	f.StringVar(&words, "words", "", "a text for the model that goes with --answer")
 	f.StringVar(&hostFile, "host-tools", "", "a JSON file with tools of the program that starts this one. It needs --input json")
+	f.Var(&servers, "mcp", "an MCP server as <name>=<address>, whose tools the run gets. It can come several times")
 	f.StringVar(&points, "host-points", "", "where the program that starts this one has a say: before_tool, after_tool, before_end, with commas between. It needs --input json")
 	f.BoolVar(&s.events, "events", false, "write each entry of the log to the output")
 	if err := f.Parse(args); err != nil {
@@ -119,6 +122,17 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 		return s, errors.New("--message is for a run that --run names")
 	case s.maxTokens < 1:
 		return s, errors.New("--max-tokens is at least 1")
+	}
+	for _, m := range servers {
+		name, address, _ := strings.Cut(m, "=")
+		server := mcp.Server{Name: name, URL: address}
+		if err := server.Check(); err != nil {
+			return s, fmt.Errorf("--mcp: %w", err)
+		}
+		if slices.ContainsFunc(s.mcp, func(other mcp.Server) bool { return other.Name == name }) {
+			return s, fmt.Errorf("--mcp: two servers have the name %s", name)
+		}
+		s.mcp = append(s.mcp, server)
 	}
 	if points != "" {
 		s.points = strings.Split(points, ",")
@@ -224,6 +238,16 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 		}
 		if s.host, err = host.Read(text); err != nil {
 			return s, fmt.Errorf("--host-tools: %w", err)
+		}
+	}
+	for _, m := range s.mcp {
+		switch {
+		case s.policy.MCP.Allow == nil: // whoever gives the flags gives the policy too
+			for _, m := range s.mcp {
+				s.policy.MCP.Allow = append(s.policy.MCP.Allow, m.Name)
+			}
+		case !slices.Contains(s.policy.MCP.Allow, m.Name):
+			return s, fmt.Errorf("--mcp: agent.mcp.allow does not name the server %s", m.Name)
 		}
 	}
 	return s, nil

@@ -15,6 +15,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,8 +23,11 @@ import (
 
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop"
+	"github.com/iRavenIO/sleipnir/tool"
+	"github.com/iRavenIO/sleipnir/tool/dial"
 	"github.com/iRavenIO/sleipnir/tool/files"
 	"github.com/iRavenIO/sleipnir/tool/host"
+	"github.com/iRavenIO/sleipnir/tool/mcp"
 )
 
 // The exit codes of run.
@@ -98,8 +102,12 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 	d := &desk{ctx: ctx, show: out, host: caller, json: s.json, open: hasPerson, changed: make(chan struct{}, 1)}
 	shown := &shownStore{Store: store, show: out}
 	d.store = shown
+	remote, err := s.remote(ctx, old, store, out.report)
+	if err != nil {
+		return 0, err
+	}
 	cfg := loop.Config{
-		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: append(root.Tools(), host.Tools(s.host, caller.ask)...), Points: caller.points(s.points), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
+		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: slices.Concat(root.Tools(), host.Tools(s.host, caller.ask), remote), Points: caller.points(s.points), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
 		Asker: func(ask log.Ask, until time.Time) {
 			d.ask(ask, until)
 			out.ask(ask, until)
@@ -183,6 +191,23 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 		}
 		return out.result(s.run, r.Entries(), end, err), nil
 	}
+}
+
+// remote gives the tools of the MCP servers. A run that goes on keeps those with which it began, and no server is asked.
+func (s *settings) remote(ctx context.Context, old []log.Entry, store log.Store, report func(string)) ([]tool.Tool, error) {
+	opt := mcp.Options{Client: (&dial.Dialer{}).Client(), Reads: s.policy.Reads, Report: report}
+	if len(old) == 0 {
+		return mcp.Open(ctx, s.mcp, opt)
+	}
+	start, ok := old[0].Body.(*log.Start)
+	if !ok {
+		return nil, loop.ErrLog
+	}
+	tools, err := mcp.Restore(ctx, start, store, s.mcp, opt)
+	if err != nil {
+		return nil, wrong{fmt.Errorf("--mcp: %w", err)}
+	}
+	return tools, nil
 }
 
 // openLog opens the log of the run, or makes an empty one. What the log says about the run must fit the flags.

@@ -67,6 +67,19 @@ type Outward interface {
 	IsOutward() bool
 }
 
+// Hidden is a tool that can stand outside the list that the model reads. The log keeps its definition, and another tool,
+// such as the one with the name SearchName, leads the model to it.
+type Hidden interface {
+	IsHidden() bool
+}
+
+// The tools that stand in the list in place of hidden ones. The first finds their definitions, the second calls one.
+// They reach nothing by themselves, so like the loop's own tools they need no rule.
+const (
+	SearchName = "tool_search"
+	CallName   = "tool_call"
+)
+
 // Plan says what a call will change. It stands in the log before the call begins, so after a crash the tool can tell
 // whether the call was done, and a person can undo it.
 type Plan struct {

@@ -210,7 +210,12 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 		if err != nil {
 			return nil, err
 		}
-		start.Tools = append(start.Tools, log.ToolRef{Name: t.Name(), SHA256: sum})
+		ref := log.ToolRef{Name: t.Name(), SHA256: sum}
+		if h, ok := t.(tool.Hidden); ok && h.IsHidden() {
+			start.Hidden = append(start.Hidden, ref)
+		} else {
+			start.Tools = append(start.Tools, ref)
+		}
 	}
 	task, err := log.MarshalItem(&log.User{Text: c.Task})
 	if err != nil {

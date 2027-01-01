@@ -31,7 +31,16 @@ const (
 
 // isOwn names the tools of the loop itself. They reach nothing outside the run, so they need no rule, but a rule can take
 // them away.
-func isOwn(name string) bool { return name == tool.ReadResultName || name == tool.AskName }
+func (r *Run) isOwn(name string) bool {
+	switch name {
+	case tool.ReadResultName, tool.AskName:
+		return true
+	case tool.SearchName, tool.CallName:
+		t, known := r.tools[name]
+		return known && isOfThisModule(t.Tool)
+	}
+	return false
+}
 
 // permit decides about a call that has not begun, and asks the person if it must. It gives the text for a call that is
 // denied, and nothing for one that may run. others are the calls in flight: a run that asks holds nothing.
