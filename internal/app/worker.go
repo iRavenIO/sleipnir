@@ -28,6 +28,10 @@ func (p *program) newWorker() *work.Worker {
 		Open: func(ctx context.Context, id, sealedKey string) (log.Store, error) {
 			return logs.Open(ctx, id, sealedKey)
 		},
+		Seal: func(ctx context.Context, id, sealedKey string) (func([]byte) []byte, error) {
+			seal, _, err := logs.Live(ctx, id, sealedKey)
+			return seal, err
+		},
 		Cache: p.cache, Queue: p.queue, Wake: service.Wake,
 		Max:     func() int { return int(p.settings.Int(root.SettingMaxRuns)) },
 		Equip:   p.equip,

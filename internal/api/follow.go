@@ -44,23 +44,27 @@ type newsOf interface {
 
 // open opens the log of a run of the caller.
 func (s *Service) open(r *http.Request) (run runs.Run, store *objstore.Store, err error) {
+	run, _, store, err = s.openWithKey(r)
+	return run, store, err
+}
+
+func (s *Service) openWithKey(r *http.Request) (run runs.Run, key string, store *objstore.Store, err error) {
 	owner, err := user(r)
 	if err != nil {
-		return run, nil, err
+		return run, "", nil, err
 	}
 	id, err := runID(r)
 	if err != nil {
-		return run, nil, err
+		return run, "", nil, err
 	}
 	if run, err = s.Table.Get(r.Context(), id, owner); err != nil {
-		return run, nil, err
+		return run, "", nil, err
 	}
-	key, err := s.Table.Key(r.Context(), id, owner)
-	if err != nil {
-		return run, nil, err
+	if key, err = s.Table.Key(r.Context(), id, owner); err != nil {
+		return run, "", nil, err
 	}
 	store, err = s.Logs.Open(r.Context(), id, key)
-	return run, store, err
+	return run, key, store, err
 }
 
 // after reads from which number on the caller wants the entries. A client that comes again names the last one it has in
@@ -172,33 +176,57 @@ func (s *stream) gap(after uint64) error {
 	return s.event("gap", "", map[string]any{"type": "gap", "after": after})
 }
 
-// follow sends the entries that are there and then each new one. What it sends comes from the log alone; a message of the
-// worker only says when to look.
+// heard is what the worker tells while a client follows its run.
+type heard struct {
+	news   chan live.News // only the newest counts
+	deltas chan live.Delta
+	open   func(sealed []byte) ([]byte, error)
+}
+
+// hear must not block. A part that finds no room is lost, and then the rest of its answer is not sent either.
+func (h *heard) hear(m queue.Message) {
+	var n live.News
+	if json.Unmarshal(m.Data, &n) != nil {
+		return
+	}
+	if n.Delta != nil {
+		var d live.Delta
+		if data, err := h.open(n.Delta); err != nil || json.Unmarshal(data, &d) != nil {
+			return
+		}
+		select {
+		case h.deltas <- d:
+		default:
+		}
+		return
+	}
+	select {
+	case <-h.news:
+	default:
+	}
+	select {
+	case h.news <- n:
+	default:
+	}
+}
+
+// follow sends the entries that are there and then each new one. An entry comes from the log alone; a message of the
+// worker only says when to look. The text of an answer that is still arriving comes from the worker.
 func (s *Service) follow(w http.ResponseWriter, r *http.Request) error {
 	last, err := after(r)
 	if err != nil {
 		return err
 	}
-	run, store, err := s.open(r)
+	run, key, store, err := s.openWithKey(r)
 	if err != nil {
 		return err
 	}
 	// The client is heard of before the log is read, so that nothing falls in between.
-	news := make(chan live.News, 1)
-	leave, err := s.Live.SubscribePlain(live.Subject(run.ID), func(m queue.Message) {
-		var n live.News
-		if json.Unmarshal(m.Data, &n) != nil {
-			return
-		}
-		select { // only the newest counts
-		case <-news:
-		default:
-		}
-		select {
-		case news <- n:
-		default:
-		}
-	})
+	worker := &heard{news: make(chan live.News, 1), deltas: make(chan live.Delta, 256)}
+	if _, worker.open, err = s.Logs.Live(r.Context(), run.ID, key); err != nil {
+		return err
+	}
+	leave, err := s.Live.SubscribePlain(live.Subject(run.ID), worker.hear)
 	if err != nil {
 		leave = func() {} // the log is looked at all the same
 	}
@@ -220,19 +248,19 @@ func (s *Service) follow(w http.ResponseWriter, r *http.Request) error {
 		_, err := s.Table.Get(ctx, run.ID, run.User)
 		return !errs.Is(err, "not_found")
 	}
-	_ = s.relay(r.Context(), out, there, store, entries, last, news) // the answer has begun, so nobody can be told of an error
+	_ = s.relay(r.Context(), out, there, store, entries, last, worker) // the answer has begun, so nobody can be told of an error
 	return nil
 }
 
 func (s *Service) relay(ctx context.Context, out *stream, there func(context.Context) bool, store newsOf, entries []log.Entry, last uint64,
-	news <-chan live.News) error {
+	worker *heard) error {
 	if err := out.send(": \n\n"); err != nil { // so that the client knows at once that it is heard
 		return err
 	}
 	tick, end := time.NewTicker(pollEvery), time.NewTimer(streamFor)
 	defer tick.Stop()
 	defer end.Stop()
-	holder := ""
+	holder, said := "", saying{}
 	for {
 		for _, e := range entries {
 			line, err := log.MarshalEntry(e)
@@ -243,6 +271,7 @@ func (s *Service) relay(ctx context.Context, out *stream, there func(context.Con
 				return err
 			}
 			last = e.Seq
+			said.entry(e)
 			if out.behind {
 				return out.gap(last)
 			}
@@ -263,7 +292,27 @@ func (s *Service) relay(ctx context.Context, out *stream, there func(context.Con
 			return out.gap(last)
 		case <-end.C:
 			return out.gap(last)
-		case n := <-news:
+		case d := <-worker.deltas:
+			entries = nil
+			if err := said.send(out, d); err != nil {
+				return err
+			}
+			if out.behind {
+				return out.gap(last)
+			}
+			continue
+		case n := <-worker.news:
+			// The words of an answer come before the entry that replaces them.
+			for more := true; more; {
+				select {
+				case d := <-worker.deltas:
+					if err := said.send(out, d); err != nil {
+						return err
+					}
+				default:
+					more = false
+				}
+			}
 			if holder != "" && n.Holder != holder {
 				return out.gap(last)
 			}
@@ -286,4 +335,31 @@ func (s *Service) relay(ctx context.Context, out *stream, there func(context.Con
 			return errors.Join(err, out.gap(last))
 		}
 	}
+}
+
+// saying is the answer whose text a client gets while it arrives.
+type saying struct {
+	answer uint64
+	part   int    // the next one
+	over   uint64 // the last entry that ended an answer
+}
+
+func (s *saying) entry(e log.Entry) {
+	switch e.Body.(type) {
+	case *log.Assistant, *log.End:
+		s.over = e.Seq
+	}
+}
+
+// send passes a part on if the client has all that stands before it. A client that came in the middle of an answer waits
+// for the entry.
+func (s *saying) send(out *stream, d live.Delta) error {
+	if d.Answer != s.answer && d.Part == 0 {
+		s.answer, s.part = d.Answer, 0
+	}
+	if d.Answer != s.answer || d.Part != s.part || d.Answer < s.over {
+		return nil
+	}
+	s.part++
+	return out.event("delta", "", map[string]any{"type": "delta", "answer": d.Answer, "text": d.Text})
 }

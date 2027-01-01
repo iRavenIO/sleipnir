@@ -58,7 +58,9 @@ type Queue interface {
 type Worker struct {
 	Table Table
 	// Open opens the log of a run with its sealed data key.
-	Open  func(ctx context.Context, id, sealedKey string) (log.Store, error)
+	Open func(ctx context.Context, id, sealedKey string) (log.Store, error)
+	// Seal gives the way to seal the text that a run tells before it is in the log. Without it a run tells no text.
+	Seal  func(ctx context.Context, id, sealedKey string) (func([]byte) []byte, error)
 	Cache cache.Client
 	Queue Queue
 	// Wake is the subject of the messages that name a run.
@@ -330,7 +332,15 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken) (
 	if err != nil {
 		return out, err
 	}
-	cfg.Store, cfg.Keeper, cfg.Program, cfg.LeaveAtAsk = w.relay(ctx, id, h, store), w.Table, w.Program, true
+	var seal func([]byte) []byte
+	if w.Seal != nil {
+		if seal, err = w.Seal(ctx, id, got.Key); err != nil {
+			return out, err
+		}
+	}
+	told := w.relay(ctx, id, h, store, seal)
+	cfg.Emit = told.hear
+	cfg.Store, cfg.Keeper, cfg.Program, cfg.LeaveAtAsk = told, w.Table, w.Program, true
 	// The text can hold anything.
 	cfg.Report = func(string) { logx.Event(ctx, "run.reported", logx.ID(id)) }
 	r, err := loop.Resume(ctx, cfg, loop.ResumeOptions{RestoredBefore: got.RestoredBefore})

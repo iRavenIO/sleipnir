@@ -1,6 +1,7 @@
 package work
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/door/fake"
+	"github.com/iRavenIO/sleipnir/internal/live"
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop"
@@ -169,6 +171,7 @@ func (l *leases) change(f func()) { l.mu.Lock(); f(); l.mu.Unlock() }
 type wakes struct {
 	mu   sync.Mutex
 	hear []func(queue.Message)
+	told []live.News
 }
 
 func (w *wakes) Follow(_ context.Context, _ string, h func(queue.Message)) error {
@@ -178,7 +181,12 @@ func (w *wakes) Follow(_ context.Context, _ string, h func(queue.Message)) error
 	return nil
 }
 
-func (w *wakes) PublishPlain(context.Context, string, any) error { return errAway }
+func (w *wakes) PublishPlain(_ context.Context, _ string, data any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.told = append(w.told, data.(live.News))
+	return errAway // a run does not care
+}
 
 func (w *wakes) wake(id string) {
 	data, _ := json.Marshal(map[string]string{"run": id})
@@ -246,7 +254,9 @@ func (w *world) setAway(away bool) { w.mu.Lock(); w.away = away; w.mu.Unlock() }
 // copy starts a worker and gives the way to stop it.
 func (w *world) copy(most int, model door.Door) (stop func()) {
 	ctx, cancel := context.WithCancel(w.t.Context())
-	worker := &Worker{Program: "test", Table: w.table, Cache: w.leases, Queue: w.wakes, Max: func() int { return most },
+	worker := &Worker{Program: "test", Seal: func(context.Context, string, string) (func([]byte) []byte, error) {
+		return func(b []byte) []byte { return append([]byte("sealed"), b...) }, nil
+	}, Table: w.table, Cache: w.leases, Queue: w.wakes, Max: func() int { return most },
 		Open: func(_ context.Context, id, _ string) (log.Store, error) {
 			if w.isAway() {
 				return nil, errAway
@@ -605,5 +615,70 @@ func TestMessageInTheLastMoment(t *testing.T) {
 		}
 		stop()
 		w.copies.Wait()
+	})
+}
+
+func TestWhatFollowersHear(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		var bench testtools.Bench
+		w := newWorld(t, bench.New("look", log.EffectRead, nil))
+		id := w.create()
+		stop := w.copy(1, script(calls("look"), says()))
+		w.is(id, runs.Ended, loop.CauseDone)
+		entries, err := w.disks[id].Open(0, false).Read(t.Context(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, parts, holder := 2, 0, w.wakes.told[0].Holder // the first entry was there before the worker
+		for _, n := range w.wakes.told {
+			if n.Holder != holder {
+				t.Error("another holder")
+			}
+			if n.Delta == nil {
+				if n.Seq != uint64(next) {
+					t.Errorf("entry %d is told, not %d", n.Seq, next)
+				}
+				next++
+				continue
+			}
+			var d live.Delta
+			plain, sealed := bytes.CutPrefix(n.Delta, []byte("sealed"))
+			if err := json.Unmarshal(plain, &d); err != nil || !sealed {
+				t.Fatal(err, sealed)
+			}
+			// It comes after the start of its call and before the answer.
+			if parts++; d != (live.Delta{Answer: uint64(next - 1), Text: "Done."}) || entries[next-1].Body.Kind() != log.KindAssistant {
+				t.Errorf("%+v before entry %d", d, next)
+			}
+		}
+		if next != len(entries)+1 || parts != 1 {
+			t.Errorf("%d of %d entries and %d parts were told", next-1, len(entries), parts)
+		}
+		stop()
+		w.copies.Wait()
+	})
+}
+
+// Text that comes slowly goes out in parts, each with its number.
+func TestTextInParts(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		var got []live.Delta
+		r := &telling{Store: (&crashtest.Disk{}).Open(0, false), seal: func(b []byte) []byte { return b }, answer: 7, publish: func(n live.News) {
+			var d live.Delta
+			if err := json.Unmarshal(n.Delta, &d); err != nil {
+				t.Error(err)
+			}
+			got = append(got, d)
+		}}
+		for _, e := range []door.Event{{Type: door.BlockText, Text: "a"}, {Type: door.BlockThinking, Text: "secret"}, {Type: door.BlockText, Text: "b"},
+			{Type: door.BlockToolCall, Tool: "look"}, {Type: door.BlockText, Text: "c"}} {
+			r.hear(e)
+			time.Sleep(gatherFor * 2 / 3)
+		}
+		time.Sleep(gatherFor)
+		synctest.Wait()
+		if want := []live.Delta{{Answer: 7, Part: 0, Text: "a"}, {Answer: 7, Part: 1, Text: "b"}, {Answer: 7, Part: 2, Text: "c"}}; !slices.Equal(got, want) {
+			t.Errorf("%+v", got)
+		}
 	})
 }

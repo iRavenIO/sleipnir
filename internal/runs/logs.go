@@ -66,6 +66,24 @@ func (l *Logs) Open(ctx context.Context, run, sealedKey string) (*objstore.Store
 	return objstore.New(ctx, cfg, run)
 }
 
+// Live gives the way to seal what a worker tells of a run before it is in the log, and the way to read it, both with the
+// data key of the run.
+func (l *Logs) Live(ctx context.Context, run, sealedKey string) (seal func([]byte) []byte, open func([]byte) ([]byte, error), err error) {
+	key, err := l.Keys.Open(ctx, sealKey, sealedKey, l.place(run))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer clear(key)
+	aead, err := cipherOf(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	// No object has this name.
+	name := []byte("live/" + run)
+	return func(data []byte) []byte { return aead.Seal(nil, nil, data, name) },
+		func(sealed []byte) ([]byte, error) { return aead.Open(nil, nil, sealed, name) }, nil
+}
+
 // Remove deletes every object of a run. After an error it can be called again.
 func (l *Logs) Remove(ctx context.Context, run string) error {
 	objects, err := l.Objects(ctx)
@@ -85,16 +103,20 @@ func (l *Logs) Remove(ctx context.Context, run string) error {
 	}
 }
 
-// sealing seals objects with AES-256-GCM, each for its own name.
-func sealing(key []byte) (objstore.Seal, objstore.Open, error) {
+func cipherOf(key []byte) (cipher.AEAD, error) {
 	if len(key) != dataKeyLen {
-		return nil, nil, errors.New("runs: a data key has another length")
+		return nil, errors.New("runs: a data key has another length")
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	aead, err := cipher.NewGCMWithRandomNonce(block)
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+// sealing seals objects with AES-256-GCM, each for its own name.
+func sealing(key []byte) (objstore.Seal, objstore.Open, error) {
+	aead, err := cipherOf(key)
 	if err != nil {
 		return nil, nil, err
 	}

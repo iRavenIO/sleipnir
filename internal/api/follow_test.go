@@ -52,13 +52,13 @@ func entry(n int) log.Entry {
 }
 
 // followed runs a stream until it ends by itself or the time is over, and gives the names of its events.
-func followed(t *testing.T, c *client, lasts time.Duration, do func(w *written, news chan live.News, stop, gone chan struct{})) (events []string, all string) {
+func followed(t *testing.T, c *client, lasts time.Duration, do func(w *written, worker *heard, stop, gone chan struct{})) (events []string, all string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), lasts)
 	defer cancel()
-	w, news, stop, gone := &written{read: 2}, make(chan live.News), make(chan struct{}), make(chan struct{})
+	w, worker, stop, gone := &written{read: 2}, &heard{news: make(chan live.News), deltas: make(chan live.Delta, 8)}, make(chan struct{}), make(chan struct{})
 	w.entries.Store(2)
-	go do(w, news, stop, gone)
+	go do(w, worker, stop, gone)
 	there := func(context.Context) bool {
 		select {
 		case <-gone:
@@ -67,7 +67,7 @@ func followed(t *testing.T, c *client, lasts time.Duration, do func(w *written, 
 			return true
 		}
 	}
-	_ = (&Service{Stopping: stop}).relay(ctx, &stream{w: c}, there, w, []log.Entry{entry(1), entry(2)}, 0, news)
+	_ = (&Service{Stopping: stop}).relay(ctx, &stream{w: c}, there, w, []log.Entry{entry(1), entry(2)}, 0, worker)
 	for line := range strings.Lines(c.String()) {
 		if name, ok := strings.CutPrefix(line, "event: "); ok {
 			events = append(events, strings.TrimSpace(name))
@@ -77,30 +77,43 @@ func followed(t *testing.T, c *client, lasts time.Duration, do func(w *written, 
 }
 
 func TestFollow(t *testing.T) {
-	nothing := func(*written, chan live.News, chan struct{}, chan struct{}) {}
+	nothing := func(*written, *heard, chan struct{}, chan struct{}) {}
 	for name, c := range map[string]struct {
 		slow, lasts time.Duration
-		do          func(w *written, news chan live.News, stop, gone chan struct{})
+		do          func(w *written, worker *heard, stop, gone chan struct{})
 		want        string
 		last        string // what the last event holds
 	}{
 		"what is there": {lasts: time.Minute, do: nothing, want: "entry entry", last: `"seq":2`},
 		"a message of the worker": {lasts: time.Second, want: "entry entry entry", last: `"seq":3`,
-			do: func(w *written, news chan live.News, _, _ chan struct{}) {
+			do: func(w *written, worker *heard, _, _ chan struct{}) {
 				w.entries.Store(3)
-				news <- live.News{Holder: "a", Seq: 3}
+				worker.news <- live.News{Holder: "a", Seq: 3}
 			}},
 		"a message that got lost": {lasts: pollEvery + time.Second, want: "entry entry entry", last: `"seq":3`,
-			do: func(w *written, _ chan live.News, _, _ chan struct{}) { w.entries.Store(3) }},
+			do: func(w *written, _ *heard, _, _ chan struct{}) { w.entries.Store(3) }},
 		"another holder": {lasts: time.Second, want: "entry entry entry gap", last: `"after":3`,
-			do: func(w *written, news chan live.News, _, _ chan struct{}) {
+			do: func(w *written, worker *heard, _, _ chan struct{}) {
 				w.entries.Store(3)
-				news <- live.News{Holder: "a", Seq: 3}
-				news <- live.News{Holder: "b", Seq: 4}
+				worker.news <- live.News{Holder: "a", Seq: 3}
+				worker.news <- live.News{Holder: "b", Seq: 4}
+			}},
+		"text that arrives": {lasts: time.Second, want: "entry entry delta delta entry delta", last: `"text":"new"`,
+			do: func(w *written, worker *heard, _, _ chan struct{}) {
+				for _, d := range []live.Delta{{Answer: 2, Part: 0, Text: "a"}, {Answer: 2, Part: 1, Text: "b"}} {
+					worker.deltas <- d
+				}
+				w.entries.Store(3)
+				worker.news <- live.News{Holder: "a", Seq: 3}
+				synctest.Wait()
+				// The second part is lost, and then an answer begins whose first part is there.
+				for _, d := range []live.Delta{{Answer: 2, Part: 3, Text: "d"}, {Answer: 3, Part: 1, Text: "late"}, {Answer: 4, Part: 0, Text: "new"}} {
+					worker.deltas <- d
+				}
 			}},
 		"a slow client":       {slow: slowAfter + time.Second, lasts: time.Hour, do: nothing, want: "entry gap", last: `"after":1`},
-		"the service ends":    {lasts: time.Hour, want: "entry entry gap", last: `"after":2`, do: func(_ *written, _ chan live.News, stop, _ chan struct{}) { time.Sleep(time.Second); close(stop) }},
-		"the run was removed": {lasts: time.Hour, want: "entry entry", do: func(_ *written, _ chan live.News, _, gone chan struct{}) { close(gone) }},
+		"the service ends":    {lasts: time.Hour, want: "entry entry gap", last: `"after":2`, do: func(_ *written, _ *heard, stop, _ chan struct{}) { time.Sleep(time.Second); close(stop) }},
+		"the run was removed": {lasts: time.Hour, want: "entry entry", do: func(_ *written, _ *heard, _, gone chan struct{}) { close(gone) }},
 		"a long time":         {lasts: time.Hour, do: nothing, want: "entry entry gap", last: `"after":2`},
 	} {
 		synctest.Test(t, func(t *testing.T) {
