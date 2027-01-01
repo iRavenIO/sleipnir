@@ -21,6 +21,7 @@ type telling struct {
 	log.Store
 	publish func(live.News)
 	seal    func([]byte) []byte
+	events  *outbox
 
 	mu     sync.Mutex
 	text   strings.Builder
@@ -30,8 +31,8 @@ type telling struct {
 }
 
 // relay makes a run tell its followers. Without seal it tells them no text.
-func (w *Worker) relay(ctx context.Context, id string, h *hold, store log.Store, seal func([]byte) []byte) *telling {
-	return &telling{Store: store, seal: seal, publish: func(n live.News) {
+func (w *Worker) relay(ctx context.Context, id string, h *hold, store log.Store, seal func([]byte) []byte, events *outbox) *telling {
+	return &telling{Store: store, seal: seal, events: events, publish: func(n live.News) {
 		n.Holder = h.name
 		_ = w.Queue.PublishPlain(context.WithoutCancel(ctx), live.Subject(id), n)
 	}}
@@ -42,6 +43,7 @@ func (t *telling) Append(ctx context.Context, seq uint64, e log.Entry) (log.Entr
 	if err != nil {
 		return kept, err
 	}
+	t.events.see(kept)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch e.Body.(type) {
