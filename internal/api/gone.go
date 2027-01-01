@@ -97,5 +97,5 @@ func (s *Service) stop(ctx context.Context, id, user, item string) error {
 	if err != nil {
 		return err
 	}
-	return s.put(ctx, runs.Run{ID: id, User: user}, store, item, &log.Signal{Signal: log.SignalStop, Who: user})
+	return s.put(ctx, runs.Run{ID: id, Owner: user}, store, item, &log.Signal{Signal: log.SignalStop, Who: user})
 }

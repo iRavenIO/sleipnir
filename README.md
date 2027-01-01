@@ -202,6 +202,12 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 [`openapi.yaml`](openapi.yaml) describes each of them.
 
 - **A user sees only their own runs.** Another user's run is `404`.
+- **A run can belong to the client of a key instead of a person**, for a program that starts runs on a timer or an event. The key has the scope `sleipnir.run`, belongs to a key client and names no user.
+  - Its create says everything itself: `instructions`, `model`, all three `limits`, and `ceiling_credits`, the most that the run may cost.
+  - The key reads how such a run stands and stops it. It reads no content: the events, the texts, the questions, a message and the delete are `403`.
+  - Nobody is at the screen, so each question is answered "no" at once.
+  - An owner or an administrator (`sleipnir.run.read_all`) lists such runs with `?owner_kind=client`, reads them, stops them and deletes them.
+  - In this version no worker asks a model for such a run: it waits with the cause `credential`.
 - **A policy is refused** with `policy_unsupported`, and never passed over. Every tool call of a run is a question to the person, until the service can take a policy.
 - **Limits only go down.** One above that of the service is refused.
 - **The text of a run stands in the log and nowhere else**: in no column and no line of the service. Text that is still arriving goes through the queue sealed, and no stream keeps it. Each run has a key of its own, which the key service seals. Whoever has only the object store reads nothing.
