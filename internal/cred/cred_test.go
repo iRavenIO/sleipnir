@@ -269,4 +269,8 @@ func TestPass_OfAClient(t *testing.T) {
 	if err := keeper.Ready(t.Context()); err != nil {
 		t.Error(err)
 	}
+	sent, pass.Ceiling = door.Options{}, 0
+	if _, err := d.Call(t.Context(), nil, door.Options{}, nil); !errors.Is(err, door.ErrNoCeiling) || sent.Header != nil {
+		t.Errorf("without a ceiling: %v", err)
+	}
 }
