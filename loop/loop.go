@@ -14,6 +14,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
 )
 
@@ -24,6 +25,10 @@ type Config struct {
 	Keeper log.HeadKeeper
 	Door   door.Door
 	Tools  []tool.Tool
+	// Policy says what the run may do. Its zero value allows no model, and no tool without a question.
+	Policy policy.Policy
+	// Asker is told of each question to the person. It may be nil.
+	Asker Asker
 	// Program is the version of the program.
 	Program string
 	// MaxTokens is the most that one answer may hold.
@@ -71,6 +76,8 @@ type Run struct {
 	window int
 	list   []tool.Tool // the built-in tools, then those of the caller
 	look   chan struct{}
+	wake   chan struct{}   // like look, for a run that waits for an answer
+	told   map[string]bool // the questions of which the Asker has heard
 	// unreadable are the items of the inbox that were reported.
 	unreadable map[string]bool
 	tools      map[string]knownTool
@@ -104,8 +111,8 @@ func newRun(cfg Config, id, model string) (*Run, error) {
 	if cfg.Report == nil {
 		cfg.Report = func(string) {}
 	}
-	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, unreadable: map[string]bool{}, look: make(chan struct{}, 1), items: map[string]bool{}, read: cfg.Now().Round(0)}
-	r.list = append([]tool.Tool{tool.ReadResult{Get: r.readRef}}, cfg.Tools...)
+	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, unreadable: map[string]bool{}, look: make(chan struct{}, 1), wake: make(chan struct{}, 1), told: map[string]bool{}, items: map[string]bool{}, read: cfg.Now().Round(0)}
+	r.list = append([]tool.Tool{tool.ReadResult{Get: r.readRef}, tool.Ask{Answer: r.contentAnswer}}, cfg.Tools...)
 	for _, t := range r.list {
 		name, effect := t.Name(), t.Effect()
 		_, twice := r.tools[name]
@@ -145,6 +152,7 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	if c.Limits, err = fillLimits(c.Limits); err != nil {
 		return nil, err
 	}
+	c.Limits = r.lower(c.Limits)
 	if c.Window != 0 && c.Window < minWindow {
 		return nil, fmt.Errorf("loop: a run needs a window of at least %d tokens, not %d", minWindow, c.Window)
 	}
@@ -171,6 +179,9 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 		start.System2 = append(start.System2, sum)
 	}
 	for _, t := range r.list {
+		if t.Name() == tool.AskName && !c.Person {
+			continue
+		}
 		definition, err := json.Marshal(door.Tool{Name: t.Name(), Description: t.Description(), Schema: t.Schema()})
 		if err != nil {
 			return nil, err

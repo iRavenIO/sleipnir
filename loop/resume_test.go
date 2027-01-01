@@ -14,6 +14,7 @@ import (
 	"github.com/iRavenIO/sleipnir/door/fake"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop/crashtest"
+	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
 	"github.com/iRavenIO/sleipnir/tool/testtools"
 )
@@ -28,6 +29,17 @@ type world struct {
 	tools  []tool.Tool
 	now    func() time.Time
 	person bool
+	policy policy.Policy
+	asker  Asker
+}
+
+// allowing is a policy that lets the models of the tests and the given tools through.
+func allowing(tools ...tool.Tool) policy.Policy {
+	p := policy.Policy{Model: policy.Model{Allow: []string{"small", "m"}}}
+	for _, t := range tools {
+		p.Tools.Allow = append(p.Tools.Allow, t.Name())
+	}
+	return p
 }
 
 var testNow = time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
@@ -35,7 +47,7 @@ var testNow = time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 // newWorld has a model that gives the answers one after the other. It finds its place in the request alone.
 func newWorld(t *testing.T, answers []fake.Step, tools ...tool.Tool) *world {
 	return &world{
-		t: t, id: log.NewRunID(), keeper: &log.MemoryKeeper{}, tools: tools, person: true,
+		t: t, id: log.NewRunID(), keeper: &log.MemoryKeeper{}, tools: tools, person: true, policy: allowing(tools...),
 		now: func() time.Time { return testNow },
 		model: fake.NewFunc(func(req *door.Request) fake.Step {
 			n := uint64(0)
@@ -56,7 +68,7 @@ func newWorld(t *testing.T, answers []fake.Step, tools ...tool.Tool) *world {
 }
 
 func (w *world) config(store log.Store) Config {
-	return Config{Store: store, Keeper: w.keeper, Door: w.model, Tools: w.tools, Program: "0.0.0", MaxTokens: 100, Now: w.now}
+	return Config{Store: store, Keeper: w.keeper, Door: w.model, Tools: w.tools, Program: "0.0.0", MaxTokens: 100, Now: w.now, Policy: w.policy, Asker: w.asker}
 }
 
 func (w *world) start(store log.Store) (*Run, error) {

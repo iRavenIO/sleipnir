@@ -1,0 +1,286 @@
+package loop
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/policy"
+	"github.com/iRavenIO/sleipnir/tool"
+)
+
+// Asker is told that a question is open, and until when it waits. It has to come back at once. The answer comes through
+// the inbox, as {"kind":"answer","body":{"ask":"sla_...","verdict":"yes","by":"person"}}, and Look makes the run see it
+// right away. Each program that takes the run up is told of an open question anew.
+type Asker func(ask log.Ask, until time.Time)
+
+// Fixed texts for the model about calls that were denied. None of them ran.
+const (
+	textForbidden = "A rule does not allow this call. It was not run."
+	textNo        = "The person said no to this call. It was not run."
+	textNobody    = "This call needs the yes of a person, and nobody is there. It was not run."
+	textTooLate   = "This call needs the yes of a person, and nobody answered in time. It was not run."
+	textTooMany   = "This call needs the yes of a person, and this run may not ask again. It was not run."
+)
+
+// decide says what the policy makes of a tool. The two tools of the loop itself reach nothing outside the run, so they
+// need no rule, but a rule can take them away.
+func (r *Run) decide(name string) policy.Decision {
+	if name == tool.ReadResultName || name == tool.AskName {
+		if d, named := r.cfg.Policy.Rule(name); named {
+			return d
+		}
+		return policy.Allow
+	}
+	return r.cfg.Policy.Tool(name, r.person)
+}
+
+// permit decides about a call that has not begun, and asks the person if it must. It gives the text for a call that is
+// denied, and nothing for one that may run. others are the calls in flight: a run that asks holds nothing.
+func (r *Run) permit(ctx context.Context, others *sync.WaitGroup, ref log.CallRef, b log.Block) (string, error) {
+	d := r.decide(b.Tool)
+	if d == policy.Deny {
+		return textForbidden, nil
+	}
+	ask, at, answer := r.question(ref)
+	content := b.Tool == tool.AskName
+	if ask == nil {
+		ask = &log.Ask{Ask: log.NewAskID(), For: ref, Tool: b.Tool}
+		switch {
+		case content:
+			question, err := tool.Ask{}.Question(jsontext.Value(b.Args))
+			if err != nil {
+				return "", nil // the tool tells the model
+			}
+			ask.Touches = question
+		case d == policy.Allow || r.standing(b.Tool):
+			return "", nil
+		default:
+			ask.Touches, ask.Args = touches(r.tools[b.Tool], b.Args), b.Args
+		}
+		others.Wait()
+		if err := r.mayCall(); err != nil {
+			return "", err
+		}
+		e, err := r.append(ctx, ask)
+		if err != nil {
+			return "", err
+		}
+		at = e.At
+	}
+	if answer == nil {
+		others.Wait()
+		var err error
+		if answer, err = r.wait(ctx, ask, at); err != nil {
+			return "", err
+		}
+	}
+	if content || answer.Verdict != log.VerdictNo {
+		return "", nil
+	}
+	return refusal(answer), nil
+}
+
+func refusal(a *log.Answer) string {
+	switch a.By {
+	case log.ByNobody:
+		return textNobody
+	case log.ByTimeout:
+		return textTooLate
+	case log.ByLimit:
+		return textTooMany
+	}
+	if a.Words != "" {
+		return textNo + " The person says: " + a.Words
+	}
+	return textNo
+}
+
+// touches says what a call will touch. The words of a tool must not stop the question.
+func touches(t knownTool, args string) (text string) {
+	text = fmt.Sprintf("It calls the tool %s, which can change something.", t.Name())
+	if t.effect == log.EffectRead {
+		text = fmt.Sprintf("It calls the tool %s, which changes nothing.", t.Name())
+	}
+	told, ok := t.Tool.(tool.Toucher)
+	if !ok {
+		return text
+	}
+	defer func() { _ = recover() }()
+	if own := strings.TrimSpace(strings.ToValidUTF8(told.Touches(jsontext.Value(args).Clone()), "\ufffd")); own != "" {
+		text = own
+	}
+	return text
+}
+
+// question gives the question about a call, when it was asked, and the answer that counts. Each is nil if there is none.
+func (r *Run) question(ref log.CallRef) (ask *log.Ask, at time.Time, answer *log.Answer) {
+	for _, e := range r.Entries() {
+		switch body := e.Body.(type) {
+		case *log.Ask:
+			if body.For == ref {
+				ask, at = body, e.At
+			}
+		case *log.Answer:
+			if ask != nil && body.Ask == ask.Ask && !body.Ignored {
+				answer = body
+			}
+		}
+	}
+	return ask, at, answer
+}
+
+// standing says whether the person has said yes to a tool for the whole run.
+func (r *Run) standing(name string) bool {
+	tools := map[string]string{}
+	for _, e := range r.Entries() {
+		switch body := e.Body.(type) {
+		case *log.Ask:
+			tools[body.Ask] = body.Tool
+		case *log.Answer:
+			if body.Verdict == log.VerdictYesForRun && !body.Ignored && tools[body.Ask] == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// wait gives the answer to an open question. An answer that lies in the inbox counts also after the time is over, since
+// it may have come while no program held the run.
+func (r *Run) wait(ctx context.Context, ask *log.Ask, at time.Time) (*log.Answer, error) {
+	by := log.ByTimeout
+	until := at.Add(r.cfg.Policy.Questions.Timeout())
+	switch {
+	case !r.person:
+		by, until = log.ByNobody, at
+	case r.asked(ask.Ask) > r.cfg.Policy.Questions.Most():
+		by, until = log.ByLimit, at
+	}
+	for {
+		if by == log.ByTimeout {
+			if err := r.takeAnswers(ctx); err != nil {
+				return nil, err
+			}
+			if _, _, answer := r.question(ask.For); answer != nil {
+				return answer, nil
+			}
+		}
+		left := until.Sub(r.cfg.Now())
+		if by != log.ByTimeout || left <= 0 {
+			answer := &log.Answer{Ask: ask.Ask, Verdict: log.VerdictNo, By: by}
+			_, err := r.append(ctx, answer)
+			return answer, err
+		}
+		if !r.told[ask.Ask] && r.cfg.Asker != nil {
+			r.cfg.Asker(*ask, until)
+		}
+		r.told[ask.Ask] = true
+		timer := time.NewTimer(min(left, lookEvery))
+		select {
+		case <-ctx.Done():
+		case <-r.wake:
+		case <-timer.C:
+		}
+		timer.Stop()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// asked gives the number of a question in its run, from 1.
+func (r *Run) asked(id string) int {
+	n := 0
+	for _, e := range r.Entries() {
+		if ask, ok := e.Body.(*log.Ask); ok {
+			n++
+			if ask.Ask == id {
+				break
+			}
+		}
+	}
+	return n
+}
+
+// takeAnswers writes the answers that wait into the log. A signal comes first: whoever stops a run wants no call of it.
+func (r *Run) takeAnswers(ctx context.Context) error {
+	switch waits, err := r.signalWaits(ctx); {
+	case err != nil:
+		return err
+	case waits:
+		return errSignal
+	}
+	items, err := r.cfg.Store.Items(ctx)
+	if err != nil {
+		return fmt.Errorf("loop: the inbox: %w", err)
+	}
+	for _, it := range items {
+		body, err := log.ParseItem(it)
+		if err != nil {
+			continue // takeItems reports it
+		}
+		answer, ok := body.(*log.Answer)
+		if !ok {
+			continue
+		}
+		if !r.taken(it.ID) {
+			if _, err := r.append(ctx, r.judge(answer)); err != nil {
+				return err
+			}
+		}
+		if err := r.cfg.Store.DoneItem(ctx, it.ID); err != nil {
+			return fmt.Errorf("loop: the inbox: %w", err)
+		}
+	}
+	return nil
+}
+
+// judge marks an answer that decides nothing: its question has an answer already, its call is closed, or nobody asked.
+func (r *Run) judge(a *log.Answer) *log.Answer {
+	var o openEntries
+	for _, e := range r.Entries() {
+		o.see(e)
+	}
+	_, waits := o.asks[a.Ask]
+	a.Ignored = !waits
+	return a
+}
+
+// contentAnswer is what the tool ask gives the model.
+func (r *Run) contentAnswer(call tool.Call) (string, error) {
+	var ref *log.CallRef
+	for _, e := range r.Entries() {
+		if start, ok := e.Body.(*log.ToolStart); ok && call.Name == fmt.Sprintf("%s/%d", r.id, e.Seq) {
+			ref = &start.For
+		}
+	}
+	if ref == nil {
+		return "", errors.New("the call is not in the log")
+	}
+	_, _, a := r.question(*ref)
+	if a == nil {
+		return "", errors.New("the question has no answer")
+	}
+	switch a.By {
+	case log.ByNobody:
+		return "", &tool.Failed{Text: "Nobody is there who could answer."}
+	case log.ByTimeout:
+		return "", &tool.Failed{Text: "Nobody answered in time."}
+	case log.ByLimit:
+		return "", &tool.Failed{Text: "This run may not ask again."}
+	}
+	text := "The person answered yes."
+	if a.Verdict == log.VerdictNo {
+		text = "The person answered no."
+	}
+	if a.Words != "" {
+		text += " The person says: " + a.Words
+	}
+	return text, nil
+}

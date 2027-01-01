@@ -50,7 +50,7 @@ func start(t *testing.T, steps []fake.Step, tools ...tool.Tool) *fixture {
 	t.Cleanup(func() { _ = f.store.Close() })
 	at := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 	f.Run, err = Start(t.Context(), Config{
-		Store: f.store, Keeper: f.keeper, Door: f.model, Tools: tools, Program: "0.0.0", MaxTokens: 100,
+		Store: f.store, Keeper: f.keeper, Door: f.model, Tools: tools, Policy: allowing(tools...), Program: "0.0.0", MaxTokens: 100,
 		Now: func() time.Time { return at },
 	}, Create{
 		Run: id, Model: "small", Door: "anthropic_messages", System: []string{"Be short."}, Task: "Go.",
