@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has no limits yet, and it cannot take up a run after a crash. The rest of this page says what Sleipnir is going to do.
+**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It asks no person yet, and there is no program to start. The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -125,6 +125,24 @@ A tool says what it does to the world. That decides what happens to a call:
 Each call has a name of its own, `<run>/<number of its entry>`. A `tool_start` stands in the log before a tool runs. Before a `repeat` or a `once` call, a keeper outside the log is told its number too. If it cannot be told, the tool does not run.
 
 A message for a run waits in its inbox as `{"kind":"user","body":{"text":"hello"}}`. The loop takes it before the next question to the model, never between a question and its answer.
+
+## A long run
+
+The window of a model is the number of tokens that it can hold at once. `Create.Window` names it. Without it a run is never made shorter; the smallest that a run takes is 32,000.
+
+**A long result is cut once, when it is written.** Over 16 KiB, the whole goes into a blob, and the first 4 KiB and the last 2 KiB stay in the request. Each run has the tool `read_result`, with which the model reads the rest in parts of up to 15 KiB. It reads only what the log of its own run names, and nothing that a guard has withheld.
+
+**When the window gets full, the model writes a summary.** That happens when a request passes the window less a reserve. The reserve is 15 percent, at least 16,000 tokens, and more if `MaxTokens` needs it. The tokens up to the last answer are those that the provider counted. What came since counts as one token for three bytes.
+
+A `compact` entry holds the summary. After it a request begins with three parts:
+
+1. **The kept list.** The program makes it from the log and never from the summary: the task, the later messages of the person, the questions with their answers, the calls that were denied or whose outcome is unknown, the references of the newest 100 long results, and what is used of the limits. It has at most 30,000 tokens. What has no room gives way from the end of this list, but never the task. A task over 8 KiB stands there with its start and its end.
+2. **The summary**, under a heading that calls it data. Each of its lines begins with `| `, so no line of it can pass for a message of the person.
+3. **The newest entries**, up to 15,000 tokens, word for word.
+
+In a window under 106,000 tokens these parts are smaller. The log itself keeps everything.
+
+The summary costs one model call, which counts against the limit. If the request for it is too long, results are cut, then left out, and then only the messages of the person are given. After two failures the run ends with `context_full`, and a message lets it try again.
 
 ## The end of a run
 

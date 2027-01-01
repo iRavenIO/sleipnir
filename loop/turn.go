@@ -120,7 +120,17 @@ func (r *Run) steps(ctx context.Context) error {
 		if err := r.next(); err != nil {
 			return err
 		}
-		if err := r.ask(ctx); err != nil {
+		req, err := r.request(ctx)
+		if err != nil {
+			return err
+		}
+		if r.window > 0 && tokens(req, r.entries) > r.room() {
+			if err := r.compact(ctx); err != nil {
+				return err
+			}
+			continue // a message may have come, and the limits are asked again
+		}
+		if err := r.ask(ctx, req); err != nil {
 			return err
 		}
 	}
@@ -219,20 +229,22 @@ func (r *Run) obeyStop(ctx context.Context) error {
 	return nil
 }
 
-// ask sends the next request and keeps the answer.
-func (r *Run) ask(ctx context.Context) error {
+// request builds the next request.
+func (r *Run) request(ctx context.Context) (*door.Request, error) {
 	if lastForm(r.entries) != Fmt {
 		if _, err := r.append(ctx, &log.Retry{Reason: "this program builds the requests in another form", Fmt: Fmt}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	req, err := Messages(ctx, r.entries, r.cfg.Store)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	return req, ctx.Err()
+}
+
+// ask sends a request and keeps the answer.
+func (r *Run) ask(ctx context.Context, req *door.Request) error {
 	if _, err := r.append(ctx, &log.ModelStart{Call: r.calls + 1}); err != nil {
 		return err
 	}
@@ -424,10 +436,11 @@ func runTool(ctx context.Context, t tool.Tool, call tool.Call) (h how, text stri
 }
 
 const (
-	// maxText is how long a result may be in an entry. As with log.MaxItem, every byte of it may have to be escaped.
-	maxText = log.MaxItem
-	// keptOfCut is how much of each end of a longer result stays.
-	keptOfCut = 3 << 10
+	// maxText is how long a result may be in an entry. It stays in every later request.
+	maxText = 16 << 10
+	// cutHead and cutTail are how much of the two ends of a longer result stays.
+	cutHead = 4 << 10
+	cutTail = 2 << 10
 )
 
 // setText gives an entry the text of a result. One that is too long lies in a blob, and both its ends stay.
@@ -440,8 +453,8 @@ func (r *Run) setText(ctx context.Context, end *log.ToolEnd, text string) error 
 	if err != nil {
 		return fmt.Errorf("loop: a result: %w", err)
 	}
-	head := strings.ToValidUTF8(text[:keptOfCut], "\ufffd")
-	end.Text = head + strings.ToValidUTF8(text[len(text)-keptOfCut:], "\ufffd")
+	head := strings.ToValidUTF8(text[:cutHead], "\ufffd")
+	end.Text = head + strings.ToValidUTF8(text[len(text)-cutTail:], "\ufffd")
 	end.Cut = &log.Cut{Blob: blob, Size: int64(len(text)), Head: len(head)}
 	return nil
 }

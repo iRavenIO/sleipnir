@@ -51,7 +51,8 @@ type Create struct {
 	Task string
 	// Limits are the limits of the run. A limit of 0 becomes 50 turns for each message, 30 minutes of running time or 300
 	// model calls for the whole run. Those are also the most that a run can have.
-	Limits    log.Limits
+	Limits log.Limits
+	// Window is how many tokens the model can hold, or 0 if nobody knows. Without it the run is never made shorter.
 	Window    int
 	Person    bool
 	Processes bool
@@ -67,6 +68,8 @@ type Run struct {
 	model  string
 	person bool
 	limits log.Limits
+	window int
+	list   []tool.Tool // the built-in tools, then those of the caller
 	look   chan struct{}
 	// unreadable are the items of the inbox that were reported.
 	unreadable map[string]bool
@@ -102,7 +105,8 @@ func newRun(cfg Config, id, model string) (*Run, error) {
 		cfg.Report = func(string) {}
 	}
 	r := &Run{cfg: cfg, id: id, model: model, tools: map[string]knownTool{}, unreadable: map[string]bool{}, look: make(chan struct{}, 1), items: map[string]bool{}, read: cfg.Now().Round(0)}
-	for _, t := range cfg.Tools {
+	r.list = append([]tool.Tool{tool.ReadResult{Get: r.readRef}}, cfg.Tools...)
+	for _, t := range r.list {
 		name, effect := t.Name(), t.Effect()
 		_, twice := r.tools[name]
 		switch {
@@ -141,6 +145,9 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	if c.Limits, err = fillLimits(c.Limits); err != nil {
 		return nil, err
 	}
+	if c.Window != 0 && c.Window < minWindow {
+		return nil, fmt.Errorf("loop: a run needs a window of at least %d tokens, not %d", minWindow, c.Window)
+	}
 	start := &log.Start{
 		Run: c.Run, Parent: c.Parent, Program: cfg.Program, Fmt: Fmt, Model: c.Model, Door: c.Door, Window: c.Window,
 		Limits: c.Limits, Person: c.Person, Processes: c.Processes, System2: []string{}, Tools: []log.ToolRef{},
@@ -163,7 +170,7 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 		}
 		start.System2 = append(start.System2, sum)
 	}
-	for _, t := range cfg.Tools {
+	for _, t := range r.list {
 		definition, err := json.Marshal(door.Tool{Name: t.Name(), Description: t.Description(), Schema: t.Schema()})
 		if err != nil {
 			return nil, err
@@ -190,7 +197,7 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	if _, err := r.append(ctx, start); err != nil {
 		return nil, err
 	}
-	r.person, r.limits = c.Person, c.Limits
+	r.person, r.limits, r.window = c.Person, c.Limits, c.Window
 	return r, nil
 }
 
