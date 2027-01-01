@@ -162,6 +162,15 @@ func (r *Run) standing(name string, v verdict) bool {
 	return false
 }
 
+// Waits is what Go gives with Config.LeaveAtAsk when a question has no answer. The run has not ended and nothing is in
+// flight. Resume takes it up with the same question, and the time until then is no running time.
+type Waits struct {
+	Ask   log.Ask
+	Until time.Time
+}
+
+func (w *Waits) Error() string { return "loop: the run waits for an answer to " + w.Ask.Ask }
+
 // wait gives the answer to an open question. An answer that lies in the inbox counts also after the time is over, since
 // it may have come while no program held the run.
 func (r *Run) wait(ctx context.Context, ask *log.Ask, at time.Time) (*log.Answer, error) {
@@ -192,6 +201,9 @@ func (r *Run) wait(ctx context.Context, ask *log.Ask, at time.Time) (*log.Answer
 			r.cfg.Asker(*ask, until)
 		}
 		r.told[ask.Ask] = true
+		if r.cfg.LeaveAtAsk {
+			return nil, &Waits{Ask: *ask, Until: until}
+		}
 		timer := time.NewTimer(min(left, lookEvery))
 		select {
 		case <-ctx.Done():

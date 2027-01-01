@@ -91,10 +91,10 @@ sleipnir run --task "Say what this folder holds." --root . --log ~/runs/logs --s
 - **`--policy`** names a JSON file with the keys of "What a run may do", such as `{"agent":{"tools":{"allow":["write","edit"]}}}`. Without one, `read`, `write` and the other tools need a yes. Without `agent.model.allow` the model of `--model` is allowed.
 - **Tools:** those of "Files", `read_result`, and `ask` if a person is there.
 
-At a terminal a line is a message, and questions are asked there. Ctrl-C ends the step in flight and the run waits for a message; a second Ctrl-C stops the run. With `--input json` another program does all this by lines of JSON. In every other case nobody is there, and each question gets a no. [`docs/events.md`](docs/events.md) describes the lines of the input and the output. The last line is always the result:
+At a terminal a line is a message, and questions are asked there. Ctrl-C ends the step in flight and the run waits for a message; a second Ctrl-C stops the run. With `--input json` another program does all this by lines of JSON. With `--on-ask leave` a question ends the program, and a later start brings the answer with `--answer <id>=yes` or `=no`; until then no process lives. In every other case nobody is there, and each question gets a no. [`docs/events.md`](docs/events.md) describes the lines of the input and the output. The last line is always the result:
 
 ```json
-{"type":"result","result":"It holds ...","is_error":false,"permission_denials":[],"cause":"done","sentence":"The model has finished.","run":"slr_..."}
+{"type":"result","result":"It holds ...","is_error":false,"permission_denials":[],"cause":"done","sentence":"The model has finished.","run":"slr_...","state":"ended"}
 ```
 
 | Exit code | Meaning |
@@ -104,6 +104,7 @@ At a terminal a line is a message, and questions are asked there. Ctrl-C ends th
 | 2 | The command is wrong. Nothing began |
 | 3 | A limit stopped the run |
 | 4 | A person stopped the run |
+| 5 | The run waits for an answer, with `--on-ask leave` |
 
 To go on with a run, give `--run <id>` and the other flags again, and `--message <text>` if you have something to say.
 

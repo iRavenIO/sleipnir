@@ -30,6 +30,8 @@ type Config struct {
 	Policy policy.Policy
 	// Asker is told of each question to the person. It may be nil.
 	Asker Asker
+	// LeaveAtAsk makes Go come back with a *Waits when a question has no answer, in place of waiting for one.
+	LeaveAtAsk bool
 	// Program is the version of the program.
 	Program string
 	// MaxTokens is the most that one answer may hold.

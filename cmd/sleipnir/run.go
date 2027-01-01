@@ -28,10 +28,18 @@ const (
 	exitWrong   = 2 // the command is wrong, and nothing began
 	exitLimit   = 3
 	exitStopped = 4 // a person stopped the run
+	exitWaits   = 5 // a question waits, and the run with it
 )
 
 // causeUnfinished stands in the last line when the program stops and the run does not.
 const causeUnfinished = "unfinished"
+
+// What the last line says about the run.
+const (
+	stateEnded      = "ended"
+	stateWaits      = "waits"
+	stateUnfinished = "unfinished"
+)
 
 // wrong is a mistake in the command. Nothing has changed.
 type wrong struct{ error }
@@ -67,20 +75,20 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 		return 0, wrong{err}
 	}
 	defer func() { _ = root.Close() }()
-	store, old, err := s.openLog(ctx)
+	keeper := &stateFile{path: s.state}
+	defer func() { _ = keeper.Close() }()
+	store, old, err := s.openLog(ctx, keeper)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = store.Close() }()
-	keeper := &stateFile{path: s.state}
-	defer func() { _ = keeper.Close() }()
 	model, err := s.newDoor()
 	if err != nil {
 		return 0, wrong{err}
 	}
 
 	out := &show{out: std.out, errs: std.errs, events: s.events, asks: s.json, human: std.isTerminal && !s.json}
-	hasPerson := s.json || std.isTerminal
+	hasPerson := s.json || std.isTerminal && !s.leave
 	d := &desk{ctx: ctx, show: out, json: s.json, open: hasPerson, changed: make(chan struct{}, 1)}
 	shown := &shownStore{Store: store, show: out}
 	d.store = shown
@@ -90,17 +98,17 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 			d.ask(ask, until)
 			out.ask(ask, until)
 		},
-		Report: out.report,
+		Report: out.report, LeaveAtAsk: s.leave,
 	}
 	var r *loop.Run
 	if len(old) == 0 {
 		r, err = loop.Start(ctx, cfg, loop.Create{
 			Run: s.run, Model: s.model, Door: s.door, System: s.system, Task: s.task, Limits: s.limits, Window: s.window,
-			Person: hasPerson, Policies: s.policies,
+			Person: hasPerson || s.leave, Policies: s.policies,
 		})
 	} else {
 		// A person wrote the message, also when nobody is there to answer a question.
-		opt := loop.ResumeOptions{Anew: &loop.Anew{Limits: s.limits, Person: hasPerson || s.message != ""}}
+		opt := loop.ResumeOptions{Anew: &loop.Anew{Limits: s.limits, Person: hasPerson || s.leave || s.answer != nil || s.message != ""}}
 		if s.restored {
 			opt.RestoredBefore = time.Now()
 		}
@@ -115,6 +123,11 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 		// Whoever wrote the message did not know that this is an older copy. So it is not taken for a yes to it.
 		return out.result(s.run, r.Entries(), end, nil), nil
 	}
+	if s.answer != nil {
+		if err := d.put(s.answer); err != nil {
+			return 0, err
+		}
+	}
 	if s.message != "" {
 		if err := d.put(&log.User{Text: s.message}); err != nil {
 			return 0, err
@@ -122,7 +135,7 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 	}
 	if hasPerson {
 		go d.read(std.in)
-	} else {
+	} else if !s.leave {
 		r.Leave()
 	}
 	go func() {
@@ -148,15 +161,21 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 				continue
 			}
 		}
+		var waits *loop.Waits
+		if errors.As(err, &waits) {
+			err = keeper.NoteAsk(ctx, waits.Ask) // before anybody can answer
+		}
 		if err != nil {
 			_, _ = fmt.Fprintf(std.errs, "sleipnir run: %s\n", plain(err.Error()))
+		} else if waits != nil {
+			err = waits
 		}
 		return out.result(s.run, r.Entries(), end, err), nil
 	}
 }
 
 // openLog opens the log of the run, or makes an empty one. What the log says about the run must fit the flags.
-func (s *settings) openLog(ctx context.Context) (*log.FileStore, []log.Entry, error) {
+func (s *settings) openLog(ctx context.Context, keeper *stateFile) (*log.FileStore, []log.Entry, error) {
 	if s.run == "" {
 		s.run = log.NewRunID()
 	}
@@ -176,6 +195,9 @@ func (s *settings) openLog(ctx context.Context) (*log.FileStore, []log.Entry, er
 	entries, err := store.Read(ctx, 1)
 	if err == nil {
 		err = s.fits(entries)
+	}
+	if err == nil && s.answer != nil {
+		err = s.fitsAnswer(ctx, entries, keeper)
 	}
 	if err != nil {
 		_ = store.Close()
@@ -208,6 +230,47 @@ func (s *settings) fits(entries []log.Entry) error {
 	}
 	if _, err := os.Stat(s.state); errors.Is(err, fs.ErrNotExist) && !s.restored {
 		return wrong{fmt.Errorf("there is no file %s, so nobody can say whether this log is an older copy. If it is one, or the file is lost, add --restored", filepath.Clean(s.state))}
+	}
+	return nil
+}
+
+// fitsAnswer checks that --answer is for a question that is open. An answer that the question has already is no mistake,
+// because a parent may not know whether its last try came through. It is then left out.
+func (s *settings) fitsAnswer(ctx context.Context, entries []log.Entry, keeper *stateFile) error {
+	var ask *log.Ask
+	var until time.Time
+	for _, e := range entries {
+		switch body := e.Body.(type) {
+		case *log.Ask:
+			if body.Ask == s.answer.Ask {
+				ask, until = body, e.At.Add(s.policy.Questions.Timeout())
+			}
+		case *log.Answer:
+			if body.Ask != s.answer.Ask || body.Ignored {
+				continue
+			}
+			if body.By == log.ByPerson && body.Verdict == s.answer.Verdict {
+				s.answer = nil
+				return nil
+			}
+			return wrong{errors.New("this question has another answer already")}
+		case *log.ToolEnd:
+			if ask != nil && body.For != nil && *body.For == ask.For {
+				ask = nil
+			}
+		}
+	}
+	if ask == nil {
+		return wrong{errors.New("no question with this id is open")}
+	}
+	if !time.Now().Before(until) {
+		return wrong{errors.New("the time for an answer is over. Without --answer the run goes on with a no")}
+	}
+	switch known, err := keeper.HasAsk(ctx, *ask); {
+	case err != nil:
+		return err
+	case !known:
+		return wrong{errors.New("this is not the question that was shown. Start the run without --answer to see it")}
 	}
 	return nil
 }
@@ -299,16 +362,25 @@ func (s *show) entry(e log.Entry) {
 	}
 }
 
+// asked is a question as the output shows it.
+type asked struct {
+	Ask     string `json:"ask"`
+	Tool    string `json:"tool"`
+	Touches string `json:"touches"`
+	Args    string `json:"args,omitzero"`
+	Until   string `json:"until"`
+}
+
+func askedOf(a log.Ask, until time.Time) asked {
+	return asked{a.Ask, a.Tool, a.Touches, a.Args, until.UTC().Format(time.RFC3339)}
+}
+
 func (s *show) ask(a log.Ask, until time.Time) {
 	if s.events || s.asks {
 		s.line(struct {
-			Type    string `json:"type"`
-			Ask     string `json:"ask"`
-			Tool    string `json:"tool"`
-			Touches string `json:"touches"`
-			Args    string `json:"args,omitzero"`
-			Until   string `json:"until"`
-		}{"ask", a.Ask, a.Tool, a.Touches, a.Args, until.UTC().Format(time.RFC3339)})
+			Type string `json:"type"`
+			asked
+		}{"ask", askedOf(a, until)})
 	}
 	if s.human {
 		text := "\nThe run asks: " + a.Touches
@@ -335,7 +407,9 @@ func (s *show) result(run string, entries []log.Entry, end *log.End, err error) 
 		Cause    string   `json:"cause"`
 		Sentence string   `json:"sentence"`
 		Run      string   `json:"run"`
-	}{Type: "result", IsError: true, Denials: denials(entries), Cause: causeUnfinished, Run: run,
+		State    string   `json:"state"`
+		Question *asked   `json:"question,omitzero"`
+	}{Type: "result", IsError: true, Denials: denials(entries), Cause: causeUnfinished, Run: run, State: stateUnfinished,
 		Sentence: "The program stopped before the run ended. Start it again with --run to go on."}
 	for _, e := range entries {
 		if a, ok := e.Body.(*log.Assistant); ok {
@@ -343,8 +417,14 @@ func (s *show) result(run string, entries []log.Entry, end *log.End, err error) 
 		}
 	}
 	code := exitFailed
+	var waits *loop.Waits
+	if errors.As(err, &waits) {
+		q := askedOf(waits.Ask, waits.Until)
+		last.IsError, last.State, last.Cause, last.Question, code = false, stateWaits, stateWaits, &q, exitWaits
+		last.Sentence = "The run waits for an answer. Start it again with --run and --answer to go on."
+	}
 	if err == nil && end != nil {
-		last.Cause, last.Sentence = end.Cause, end.Sentence
+		last.State, last.Cause, last.Sentence = stateEnded, end.Cause, end.Sentence
 		switch {
 		case end.Result == log.ResultCompleted:
 			last.IsError, code = false, exitDone

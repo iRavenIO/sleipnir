@@ -39,6 +39,8 @@ type settings struct {
 	restored      bool
 	json          bool // items of the inbox come as lines of JSON
 	events        bool
+	leave         bool // a question ends the program
+	answer        *log.Answer
 }
 
 // list is a flag that can come several times.
@@ -49,7 +51,7 @@ func (l *list) Set(s string) error { *l = append(*l, s); return nil }
 
 func readFlags(args []string, errs io.Writer) (settings, error) {
 	var s settings
-	var taskFile, keyFile, policyFile, input string
+	var taskFile, keyFile, policyFile, input, onAsk, answer, words string
 	var system, read list
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	f.SetOutput(errs)
@@ -74,16 +76,25 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	f.IntVar(&s.limits.ModelCalls, "model-calls", 0, "the most calls of the model: 300, or fewer")
 	f.BoolVar(&s.restored, "restored", false, "the folder of the logs was put back from a copy")
 	f.StringVar(&input, "input", "", "json: the input holds one item on each line, in JSON")
+	f.StringVar(&onAsk, "on-ask", "", "leave: a question ends the program and not the run. The exit code is then 5")
+	f.StringVar(&answer, "answer", "", "<id>=yes or <id>=no: the answer to the question with which the program left")
+	f.StringVar(&words, "words", "", "a text for the model that goes with --answer")
 	f.BoolVar(&s.events, "events", false, "write each entry of the log to the output")
 	if err := f.Parse(args); err != nil {
 		return s, err
 	}
-	s.json = input == "json"
+	s.json, s.leave = input == "json", onAsk == "leave"
 	switch {
 	case f.NArg() > 0:
 		return s, fmt.Errorf("%q belongs to no flag", f.Arg(0))
 	case input != "" && !s.json:
 		return s, errors.New("--input can only be json")
+	case onAsk != "" && !s.leave:
+		return s, errors.New("--on-ask can only be leave")
+	case s.leave && s.json:
+		return s, errors.New("with --on-ask leave nothing is read from the input, so --input has no meaning")
+	case answer != "" && s.run == "" || words != "" && answer == "":
+		return s, errors.New("--answer needs --run, and --words needs --answer")
 	case s.url == "" || s.model == "" || s.root == "" || s.logs == "" || s.state == "":
 		return s, errors.New("--url, --model, --root, --log and --state are needed")
 	case s.task != "" && taskFile != "":
@@ -96,6 +107,13 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	if s.run != "" {
 		if err := log.CheckRunID(s.run); err != nil {
 			return s, fmt.Errorf("--run: %w", err)
+		}
+	}
+	if answer != "" {
+		id, verdict, _ := strings.Cut(answer, "=")
+		s.answer = &log.Answer{Ask: id, Verdict: log.Verdict(verdict), By: log.ByPerson, Words: words}
+		if _, err := log.MarshalItem(s.answer); err != nil || s.answer.Verdict == log.VerdictYesForRun {
+			return s, errors.New("--answer is <id>=yes or <id>=no")
 		}
 	}
 	for _, l := range []struct {
