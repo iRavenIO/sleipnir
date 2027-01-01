@@ -145,6 +145,7 @@ The policy decides about each call by the name of the tool, in this order:
 |---|---|
 | `agent.model.allow` | The models that a run may ask. With any other the run ends with the cause `policy` |
 | `agent.limits.turns`, `.minutes`, `.model_calls` | Of these and the limits of the caller the lower one holds |
+| `agent.limits.inner_calls` | How many calls one call can make: 200 unless it says otherwise |
 | `agent.ask.timeout_minutes`, `agent.ask.max` | How long a question waits, and how many a run may ask: 60 and 20 |
 | `agent.fetch.allow` | The hosts with paths that `fetch` may read without a question |
 | `agent.tainted` | What becomes of outward calls once text from outside has entered the run: `ask` (the default), `deny` or `allow` |
@@ -192,6 +193,16 @@ The calls of one answer are decided together: the model wrote them before it rea
 `tool/fetch` reads one page with a GET and gives its text, at most 5 MiB and within 30 seconds. It sends no cookie and no key. It follows a redirect only to the same page, such as from `http` to `https`; any other address goes back to the model, because the policy has to decide about it.
 
 `tool/dial` makes the connection. It resolves a name once and connects to the address that it has checked. It refuses private, local and metadata addresses in IPv4 and IPv6, and addresses that are written as a number in another form. It uses no proxy.
+
+## A call that makes other calls
+
+A tool can have the effect class `outer`. Such a tool does nothing itself and makes other calls, as a script does. There is no such tool yet; the log and the loop are ready for one.
+
+- **An inner call goes the whole way of any other:** the policy, a question to the person, the effect class, the mark and the log.
+- **Its `tool_start` names the outer call** with `in`, its own place among the inner calls with `nth`, and holds its arguments. The reader refuses a log in which a number is missing, two inner calls are open, or an outer call ends first.
+- **Its result goes to the outer tool** and never into a request.
+- **After a crash the outer call runs again from its beginning.** Inner calls that are over give what the log holds. One of the class `once` that was in flight gives `unknown`. If the outer call now makes another inner call than before, it ends with `unknown`.
+- **Only a tool of this module can be an outer one.** An inner call cannot be an outer one too, nor the tool `script`, `agent` or `hand_in`, and its arguments have at most 1 MiB.
 
 ## Files
 

@@ -206,12 +206,18 @@ func lastAnswer(entries []log.Entry) lastCalls {
 	for _, e := range entries[at+1:] {
 		switch body := e.Body.(type) {
 		case *log.ToolStart:
-			last.started[body.For] = startedCall{e.Seq, body.Effect, body}
 			names[e.Seq] = body.For
+			if body.For.In != 0 {
+				continue
+			}
+			last.started[body.For] = startedCall{e.Seq, body.Effect, body}
 		case *log.ToolEnd:
 			ref := names[body.Start]
 			if body.For != nil {
 				ref = *body.For
+			}
+			if ref.In != 0 {
+				continue
 			}
 			last.closed[ref] = true
 			last.open--
@@ -232,7 +238,9 @@ func (r *Run) closeCalls(ctx context.Context, a lastCalls, unstarted string) err
 		}
 		var err error
 		if start, ok := a.started[ref]; ok {
-			err = r.lose(ctx, start)
+			if err = r.closeOuter(ctx, start.seq, unstarted); err == nil {
+				err = r.lose(ctx, start)
+			}
 		} else {
 			err = r.skip(ctx, ref, unstarted)
 		}

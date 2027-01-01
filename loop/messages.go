@@ -59,7 +59,7 @@ func messages(ctx context.Context, entries []log.Entry, blobs Blobs, to uint64, 
 	if !ok {
 		return nil, fmt.Errorf("%w: it does not begin with start", ErrLog)
 	}
-	b := &builder{calls: map[log.CallRef]string{}, used: map[string]bool{}, starts: map[uint64]log.CallRef{}, withheld: map[uint64]bool{}, shape: s}
+	b := &builder{calls: map[log.CallRef]string{}, used: map[string]bool{}, starts: map[uint64]log.CallRef{}, inner: map[uint64]bool{}, withheld: map[uint64]bool{}, shape: s}
 	if s != shapeWhole {
 		b.unsigned = append(b.unsigned, between{0, math.MaxUint64})
 	}
@@ -97,6 +97,7 @@ type builder struct {
 	calls   map[log.CallRef]string
 	used    map[string]bool
 	starts  map[uint64]log.CallRef
+	inner   map[uint64]bool // the starts of calls that another call makes
 	waiting []string
 	// asked is the entry of a model call that has no answer yet, or 0. late says that a message of the person came since.
 	asked uint64
@@ -238,11 +239,18 @@ func (b *builder) entry(entries []log.Entry, e log.Entry) error {
 	case *log.Assistant:
 		return b.answer(e.Seq, body)
 	case *log.ToolStart:
+		if body.For.In != 0 {
+			b.inner[e.Seq] = true
+			return nil
+		}
 		if _, open := b.calls[body.For]; !open {
 			return errors.New("it starts a call that is not open")
 		}
 		b.starts[e.Seq] = body.For
 	case *log.ToolEnd:
+		if b.inner[body.Start] || body.For != nil && body.For.In != 0 {
+			return nil // only the outer call reads it
+		}
 		return b.result(e.Seq, body)
 	}
 	return nil

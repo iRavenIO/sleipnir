@@ -47,6 +47,9 @@ func (r *Root) Undo(ctx context.Context, entries []log.Entry, blobs Blobs) ([]Un
 			}
 		case *log.ToolStart:
 			starts[e.Seq] = body
+			if body.For.In != 0 {
+				args[body.For] = body.Args
+			}
 		case *log.ToolEnd:
 			ends[body.Start] = body.Outcome
 		}

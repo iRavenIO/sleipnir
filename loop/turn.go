@@ -340,11 +340,23 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 		}
 		if start, ok := a.started[ref]; ok {
 			if ctx.Err() != nil || t.effect != start.effect || t.effect == log.EffectOnce || r.judgeCall(b.Tool, b.Args).Decision == policy.Deny {
+				if t.effect == log.EffectOuter && ctx.Err() != nil {
+					return ctx.Err() // it can go on
+				}
+				if err := r.closeOuter(ctx, start.seq, textStopped); err != nil {
+					return err
+				}
 				if err := r.lose(ctx, start); err != nil {
 					return err
 				}
 				if read {
 					<-slots
+				}
+				continue
+			}
+			if t.effect == log.EffectOuter {
+				if err := r.runOuter(ctx, t, start.seq, start.body, b.Args); err != nil {
+					return err
 				}
 				continue
 			}
@@ -357,7 +369,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 		case ctx.Err() != nil:
 			text = textStopped
 		case !known:
-			text = fmt.Sprintf("There is no tool with the name %.80q.", b.Tool)
+			text = fmt.Sprintf(textNoTool, b.Tool)
 		case !isObject(b.Args):
 			text = textNoObject
 		}
@@ -373,8 +385,10 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 		if err := r.mayCall(); err != nil {
 			return err
 		}
-		// Once more: the calls before this one are over, and the person may have thought for long.
-		plan, denied := r.prepare(ctx, t, b.Args)
+		seq, start, denied, err := r.begin(ctx, t, ref, b)
+		if err != nil {
+			return err
+		}
 		if denied != "" {
 			if err := r.deny(ctx, ref, denied); err != nil {
 				return err
@@ -384,19 +398,13 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 			}
 			continue
 		}
-		sum := sha256.Sum256([]byte(b.Args))
-		body := &log.ToolStart{For: ref, Tool: b.Tool, Call: b.Call, Effect: t.effect, ArgsSHA256: hex.EncodeToString(sum[:]), After: plan.After}
-		if plan.After != "" && plan.Had {
-			var err error
-			if body.Before, err = r.cfg.Store.PutBlob(context.WithoutCancel(ctx), plan.Old); err != nil {
-				return fmt.Errorf("loop: the old content: %w", err)
+		if t.effect == log.EffectOuter {
+			if err := r.runOuter(ctx, t, seq, start, b.Args); err != nil {
+				return err
 			}
+			continue
 		}
-		start, err := r.append(ctx, body)
-		if err != nil {
-			return err
-		}
-		r.launch(ctx, &wg, slots, t, start.Seq, body, b.Args)
+		r.launch(ctx, &wg, slots, t, seq, start, b.Args)
 	}
 	wg.Wait()
 	if err := r.failure(); err != nil {
@@ -415,6 +423,27 @@ func (r *Run) launch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{
 		defer func() { <-slots }()
 		r.runCall(ctx, t, seq, start, args)
 	})
+}
+
+// begin writes that a call starts. denied is the text of a refusal, and then nothing was written.
+func (r *Run) begin(ctx context.Context, t knownTool, ref log.CallRef, b log.Block) (seq uint64, start *log.ToolStart, denied string, err error) {
+	// The tool looks once more: the calls before this one are over, and the person may have thought for long.
+	plan, denied := r.prepare(ctx, t, b.Args)
+	if denied != "" {
+		return 0, nil, denied, nil
+	}
+	sum := sha256.Sum256([]byte(b.Args))
+	start = &log.ToolStart{For: ref, Tool: b.Tool, Call: b.Call, Effect: t.effect, ArgsSHA256: hex.EncodeToString(sum[:]), After: plan.After}
+	if ref.In != 0 {
+		start.Args = b.Args
+	}
+	if plan.After != "" && plan.Had {
+		if start.Before, err = r.cfg.Store.PutBlob(context.WithoutCancel(ctx), plan.Old); err != nil {
+			return 0, nil, "", fmt.Errorf("loop: the old content: %w", err)
+		}
+	}
+	e, err := r.append(ctx, start)
+	return e.Seq, start, "", err
 }
 
 // prepare lets a tool look at a call before it begins. denied is the text of the refusal, if it gives one.
