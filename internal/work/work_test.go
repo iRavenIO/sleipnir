@@ -169,6 +169,8 @@ func (w *wakes) Follow(_ context.Context, _ string, h func(queue.Message)) error
 	return nil
 }
 
+func (w *wakes) PublishPlain(context.Context, string, any) error { return errAway }
+
 func (w *wakes) wake(id string) {
 	data, _ := json.Marshal(map[string]string{"run": id})
 	w.mu.Lock()

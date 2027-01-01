@@ -245,12 +245,14 @@ func (p *program) logs() *runs.Logs {
 }
 
 // newService makes what the routes need.
-func (p *program) newService() *service.Service {
+func (p *program) newService(stopping <-chan struct{}) *service.Service {
 	return &service.Service{
 		Table:    p.table(),
 		Logs:     p.logs(),
 		Keys:     p.keys,
 		Queue:    p.queue,
+		Live:     p.queue,
+		Stopping: stopping,
 		Defaults: p.defaults,
 		Tools:    tools,
 		Program:  version.Release,
@@ -373,7 +375,7 @@ func (p *program) serve(ctx context.Context) error {
 			w.Run(ctx)
 		})
 	} else {
-		s := p.newService()
+		s := p.newService(ctx.Done())
 		work.Go(func() { s.Keep(background) })
 		work.Go(func() { p.keys.Run(background) })
 		rt := p.router(s)

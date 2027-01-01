@@ -88,7 +88,66 @@ paths:
         "204":
           description: nothing is left of the run
         "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/Run"
+      - $ref: "#/components/parameters/After"
+    get:
+      operationId: listRunEvents
+      summary: The entries of the log of a run, from a number on (sleipnir.run.read; every signed-in user for their own runs).
+      description: "An entry stands here as it stands in the log. Longer texts are named by the SHA-256 of a blob. Errors: 404 not_found."
+      responses:
+        "200":
+          description: at most 200 entries
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [entries, next_after]
+                properties:
+                  entries: { type: array, items: { $ref: "#/components/schemas/Entry" } }
+                  next_after: { type: [integer, "null"], description: what to send as after for the next ones }
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}/events/follow:
+    parameters:
+      - $ref: "#/components/parameters/Run"
+      - $ref: "#/components/parameters/After"
+      - { name: Last-Event-ID, in: header, schema: { type: string }, description: "the same as after, as a browser sends it" }
+    get:
+      operationId: followRun
+      summary: The same entries as a stream, and then each new one (sleipnir.run.read; every signed-in user for their own runs).
+      description: >-
+        Server-sent events. `entry` holds {"type":"entry","entry":{...}} and has the number of the entry as its id. `gap`
+        holds {"type":"gap","after":n}: the stream ends, and what comes behind entry n is found with a new request. It comes
+        when the client is too slow, when another worker takes the run, when the service ends, and after 10 minutes.
+        Errors: 404 not_found.
+      responses:
+        "200":
+          description: the stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}/blobs/{sha256}:
+    parameters:
+      - $ref: "#/components/parameters/Run"
+      - { name: sha256, in: path, required: true, schema: { type: string, pattern: "^[0-9a-f]{64}$" } }
+    get:
+      operationId: getRunBlob
+      summary: A text that an entry names (sleipnir.run.read; every signed-in user for their own runs).
+      description: "Errors: 404 not_found."
+      responses:
+        "200":
+          description: the bytes
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "default": { $ref: "#/components/responses/Error" }
 components:
+  parameters:
+    Run: { name: id, in: path, required: true, schema: { type: string } }
+    After: { name: after, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: the number of the last entry that the client has }
   responses:
     Error:
       description: the refusal
@@ -96,6 +155,17 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    Entry:
+      type: object
+      description: One line of the log.
+      required: [v, seq, at, kind, body]
+      properties:
+        v: { type: integer }
+        seq: { type: integer }
+        prev: { type: string }
+        at: { type: string, format: date-time }
+        kind: { type: string }
+        body: { type: object }
     Run:
       type: object
       additionalProperties: false
