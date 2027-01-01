@@ -127,7 +127,8 @@ func (t *Table) List(ctx context.Context, user, before string, limit int) ([]Run
 	if before != "" {
 		sql, args = sql+" AND id < ?", append(args, before)
 	}
-	rows, err := t.DB.Query(ctx, rq.None, rq.Stmt{SQL: sql + " ORDER BY id DESC LIMIT ?", Args: append(args, limit)})
+	// Not from any node: whoever has just made a run looks for it here.
+	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: sql + " ORDER BY id DESC LIMIT ?", Args: append(args, limit)})
 	if err != nil {
 		return nil, err
 	}

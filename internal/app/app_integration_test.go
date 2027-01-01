@@ -287,7 +287,7 @@ func TestService(t *testing.T) {
 	}
 	w.start(t)
 	nc := got(nats.Connect(w.stack.Var("ODIN_QUEUE_URL")))(t)
-	defer nc.Close()
+	t.Cleanup(nc.Close)
 	var heard sync.Map
 	got(nc.Subscribe("odin.>", func(m *nats.Msg) { heard.Store(m.Subject+" "+string(m.Data), true) }))(t)
 	must(t, nc.Flush())
