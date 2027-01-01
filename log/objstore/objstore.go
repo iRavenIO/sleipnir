@@ -161,9 +161,9 @@ func (s *Store) Read(ctx context.Context, from uint64) ([]log.Entry, error) {
 	}
 	var out []log.Entry
 	var chain log.Chain
-	known := chain == s.chain
+	known := chain.Same(&s.chain)
 	err := s.read(ctx, &chain, func(e log.Entry) {
-		known = known || chain == s.chain
+		known = known || chain.Same(&s.chain)
 		if e.Seq >= from {
 			out = append(out, e)
 		}

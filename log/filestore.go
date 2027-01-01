@@ -162,7 +162,7 @@ func (s *FileStore) Read(ctx context.Context, from uint64) ([]Entry, error) {
 		if err != nil {
 			return err
 		}
-		if torn || r.chain != s.chain {
+		if torn || !r.chain.Same(&s.chain) {
 			return errChanged
 		}
 		return nil

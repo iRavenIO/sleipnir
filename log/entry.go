@@ -52,7 +52,11 @@ type Chain struct {
 	last  uint64
 	prev  string
 	outer *outerCalls // never changed, so a copy of a chain goes on by itself
+	_     [0]func()   // two chains are compared with Same and not with ==
 }
+
+// Same says whether two chains have read the same lines. The last of them names all the others.
+func (c *Chain) Same(other *Chain) bool { return c.last == other.last && c.prev == other.prev }
 
 // Next is the number of the entry that comes next.
 func (c *Chain) Next() uint64 { return c.last + 1 }
