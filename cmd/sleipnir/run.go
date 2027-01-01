@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -9,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +22,7 @@ import (
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop"
 	"github.com/iRavenIO/sleipnir/tool/files"
+	"github.com/iRavenIO/sleipnir/tool/host"
 )
 
 // The exit codes of run.
@@ -89,11 +93,12 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 
 	out := &show{out: std.out, errs: std.errs, events: s.events, asks: s.json, human: std.isTerminal && !s.json}
 	hasPerson := s.json || std.isTerminal && !s.leave
-	d := &desk{ctx: ctx, show: out, json: s.json, open: hasPerson, changed: make(chan struct{}, 1)}
+	caller := &parent{show: out}
+	d := &desk{ctx: ctx, show: out, host: caller, json: s.json, open: hasPerson, changed: make(chan struct{}, 1)}
 	shown := &shownStore{Store: store, show: out}
 	d.store = shown
 	cfg := loop.Config{
-		Store: shown, Keeper: keeper, Door: model, Tools: root.Tools(), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
+		Store: shown, Keeper: keeper, Door: model, Tools: append(root.Tools(), host.Tools(s.host, caller.ask)...), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
 		Asker: func(ask log.Ask, until time.Time) {
 			d.ask(ask, until)
 			out.ask(ask, until)
@@ -220,6 +225,9 @@ func (s *settings) fits(entries []log.Entry) error {
 	if start.Model != s.model || start.Door != s.door {
 		return wrong{fmt.Errorf("this run has the model %q at the door %s. It keeps them", start.Model, start.Door)}
 	}
+	if err := s.fitsHost(start); err != nil {
+		return err
+	}
 	for _, e := range entries {
 		if first, ok := e.Body.(*log.User); ok {
 			if s.task != "" && s.task != first.Text {
@@ -230,6 +238,29 @@ func (s *settings) fits(entries []log.Entry) error {
 	}
 	if _, err := os.Stat(s.state); errors.Is(err, fs.ErrNotExist) && !s.restored {
 		return wrong{fmt.Errorf("there is no file %s, so nobody can say whether this log is an older copy. If it is one, or the file is lost, add --restored", filepath.Clean(s.state))}
+	}
+	return nil
+}
+
+// fitsHost checks that the tools of the host are those with which the run began. The model has read their descriptions.
+func (s *settings) fitsHost(start *log.Start) error {
+	now := map[string]string{}
+	for _, t := range host.Tools(s.host, nil) {
+		definition, err := loop.Definition(t)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(definition)
+		now[t.Name()] = hex.EncodeToString(sum[:])
+	}
+	then := map[string]string{}
+	for _, t := range start.Tools {
+		if strings.HasPrefix(t.Name, host.Prefix) {
+			then[t.Name] = t.SHA256
+		}
+	}
+	if !maps.Equal(now, then) {
+		return wrong{errors.New("this run began with other tools in --host-tools. It keeps them")}
 	}
 	return nil
 }
@@ -304,6 +335,10 @@ type show struct {
 	events    bool // each entry is a line of the output
 	asks      bool // so is each question
 	human     bool // a person reads along at a terminal
+
+	closing sync.Mutex
+	closed  bool           // the last line comes now
+	refuses sync.WaitGroup // lines about the input that are on their way
 }
 
 func (s *show) line(v any) {
@@ -325,7 +360,17 @@ func (s *show) say(text string) {
 
 func (s *show) report(text string) { s.say("sleipnir run: " + text) }
 
+// refused says that a line of the input was not taken. It does not wait for the reader of the output: that may be busy
+// with writing the next line, and then both would wait for each other.
 func (s *show) refused(err error) {
+	s.closing.Lock()
+	defer s.closing.Unlock()
+	if !s.closed {
+		s.refuses.Go(func() { s.sayRefused(err) })
+	}
+}
+
+func (s *show) sayRefused(err error) {
 	if s.asks {
 		s.line(struct {
 			Type  string `json:"type"`
@@ -416,6 +461,10 @@ func (s *show) result(run string, entries []log.Entry, end *log.End, err error) 
 			last.Result = textOf(a)
 		}
 	}
+	s.closing.Lock()
+	s.closed = true
+	s.closing.Unlock()
+	s.refuses.Wait()
 	code := exitFailed
 	var waits *loop.Waits
 	if errors.As(err, &waits) {
