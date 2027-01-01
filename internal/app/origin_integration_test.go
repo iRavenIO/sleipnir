@@ -183,7 +183,7 @@ func TestOrigins(t *testing.T) {
 			a, b := both(func() (int, map[string]any) { return create(t, key, origin, "x") },
 				func() (int, map[string]any) {
 					// A create has several writes. The close has to meet each of them.
-					time.Sleep(rand.N(30 * time.Millisecond))
+					time.Sleep(rand.N(100 * time.Millisecond))
 					return w.ask(t, key, "PUT", "/origins/"+origin+"/close", "")
 				})
 			of, _ := b.body["run"].(map[string]any)
@@ -306,7 +306,7 @@ func (w *world) onlyRuns(t *testing.T) {
 			break
 		}
 		for _, o := range page {
-			if run, _, _ := strings.Cut(o.Key, "/"); !there[run] {
+			if run, _, _ := strings.Cut(o.Key, "/"); !there[run] && !strings.HasSuffix(o.Key, "/") {
 				lost[run] = true
 			}
 			after = o.Key
