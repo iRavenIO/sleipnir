@@ -178,26 +178,31 @@ func TestOrigins(t *testing.T) {
 
 	t.Run("a create and a close at the same moment", func(t *testing.T) {
 		var began, closed atomic.Int64
+		// The close waits longer after each one that came first, and shorter after one that came late. So it meets the create
+		// in its last writes, however fast the machine is.
+		var wait atomic.Int64
+		wait.Store(int64(20 * time.Millisecond))
 		side(t, 1000, func(key string) error {
 			origin := ids.New("fir")
 			a, b := both(func() (int, map[string]any) { return create(t, key, origin, "x") },
 				func() (int, map[string]any) {
-					// A create has several writes. The close has to meet each of them.
-					time.Sleep(rand.N(100 * time.Millisecond))
+					time.Sleep(time.Duration(rand.Int64N(2 * max(wait.Load(), int64(time.Millisecond)))))
 					return w.ask(t, key, "PUT", "/origins/"+origin+"/close", "")
 				})
 			of, _ := b.body["run"].(map[string]any)
 			switch {
 			case a.status == http.StatusCreated && of["id"] == a.body["id"]:
 				began.Add(1)
+				wait.Add(-int64(2 * time.Millisecond))
 			case code(a.body) == "origin_closed" && b.body["closed"] == true:
 				closed.Add(1)
+				wait.Add(int64(2 * time.Millisecond))
 			default:
 				return fmt.Errorf("the create %v, the close %v", a, b)
 			}
 			return nil
 		})
-		if t.Logf("%d runs, %d closed", began.Load(), closed.Load()); began.Load() == 0 || closed.Load() == 0 {
+		if t.Logf("%d runs, %d closed", began.Load(), closed.Load()); min(began.Load(), closed.Load()) < 100 {
 			t.Error("one of the two always came first")
 		}
 		w.onlyRuns(t)
