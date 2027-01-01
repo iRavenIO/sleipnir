@@ -47,12 +47,12 @@ func allKinds() []Body {
 			},
 			Stop: StopTools, Usage: Usage{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 1 << 60}, CallID: "c", ServedModel: "m",
 		},
-		&Ask{Ask: testAsk, For: CallRef{4, 2}, Tool: "fetch", Touches: "It reads a page.", Args: "{}"},
+		&Ask{Ask: testAsk, For: CallRef{Answer: 4, Block: 2}, Tool: "fetch", Touches: "It reads a page.", Args: "{}"},
 		&Answer{Ask: testAsk, Item: testItem, Verdict: VerdictYesForRun, By: ByPerson, Who: "p", Words: "w"},
 		&Answer{Ask: testAsk, Item: testItem, Verdict: VerdictNo, By: ByPerson, Ignored: true},
-		&ToolStart{For: CallRef{4, 2}, Tool: "fetch", Call: "toolu_01", Effect: EffectRead, ArgsSHA256: testDigest, Before: testDigest, After: testDigest},
+		&ToolStart{For: CallRef{Answer: 4, Block: 2}, Tool: "fetch", Call: "toolu_01", Effect: EffectRead, ArgsSHA256: testDigest, Before: testDigest, After: testDigest},
 		&ToolEnd{Start: 8, Outcome: OutcomeOK, Text: "headtail", Cut: &Cut{Blob: testDigest, Size: 100, Head: 4}},
-		&ToolEnd{For: &CallRef{4, 2}, Outcome: OutcomeDenied, Text: "no"},
+		&ToolEnd{For: &CallRef{Answer: 4, Block: 2}, Outcome: OutcomeDenied, Text: "no"},
 		&Mark{Entry: 9, Cause: "fetch"},
 		&Retry{Reason: "the model is gone", Fmt: 2, DropSigned: true, Pin: PinReleased},
 		&Withhold{Entries: []uint64{2, 9}},
@@ -131,7 +131,7 @@ func TestTheFormOfALine(t *testing.T) {
 }
 
 func TestReaderRefuses(t *testing.T) {
-	data := string(makeLog(t, testStart(testRun), &User{Text: "hello"}, &ToolStart{For: CallRef{2, 0}, Tool: "x", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest}, &ToolEnd{Start: 3, Outcome: OutcomeOK, Text: "t"}))
+	data := string(makeLog(t, testStart(testRun), &User{Text: "hello"}, &ToolStart{For: CallRef{Answer: 2, Block: 0}, Tool: "x", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest}, &ToolEnd{Start: 3, Outcome: OutcomeOK, Text: "t"}))
 	lines := strings.SplitAfter(data, "\n")
 	// Each case changes one line. A change in line n is found at line n, or in the chain at line n+1.
 	for _, c := range []struct{ name, old, new, at string }{
@@ -274,10 +274,10 @@ func TestWriterRefusesWhatTheReaderWould(t *testing.T) {
 		"a cut that does not fit":        &ToolEnd{Start: 1, Outcome: OutcomeOK, Text: "abc", Cut: &Cut{Blob: testDigest, Size: 9, Head: 4}},
 		"a cut of nothing":               &ToolEnd{Start: 1, Outcome: OutcomeOK, Text: "abc", Cut: &Cut{Blob: testDigest}},
 		"a denied call without a name":   &ToolEnd{Outcome: OutcomeDenied},
-		"a denied call of a later entry": &ToolEnd{For: &CallRef{2, 0}, Outcome: OutcomeDenied},
-		"before without after":           &ToolStart{For: CallRef{1, 0}, Tool: "x", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest, Before: testDigest},
-		"after that is no digest":        &ToolStart{For: CallRef{1, 0}, Tool: "x", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest, After: "x"},
-		"a call under block 0":           &ToolStart{For: CallRef{1, -1}, Tool: "x", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest},
+		"a denied call of a later entry": &ToolEnd{For: &CallRef{Answer: 2, Block: 0}, Outcome: OutcomeDenied},
+		"before without after":           &ToolStart{For: CallRef{Answer: 1, Block: 0}, Tool: "x", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest, Before: testDigest},
+		"after that is no digest":        &ToolStart{For: CallRef{Answer: 1, Block: 0}, Tool: "x", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest, After: "x"},
+		"a call under block 0":           &ToolStart{For: CallRef{Answer: 1, Block: -1}, Tool: "x", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest},
 		"a question about no call":       &Ask{Ask: testAsk, Tool: "x", Touches: "t"},
 		"a mark by a later entry":        &Mark{Entry: 2, Cause: "fetch"},
 		"an unknown pin":                 &Retry{Reason: "x", Pin: "lost"},
@@ -302,10 +302,10 @@ func TestTwoCallsWithOneID(t *testing.T) {
 	twice := Block{Type: BlockToolCall, Call: "c", Tool: "send", Args: "{}"}
 	entries, err := readAll(makeLog(t, testStart(testRun),
 		&Assistant{Raw: testDigest, Blocks: []Block{twice, twice}, Stop: StopTools},
-		&Ask{Ask: testAsk, For: CallRef{2, 0}, Tool: "send", Touches: "It sends a letter."},
+		&Ask{Ask: testAsk, For: CallRef{Answer: 2, Block: 0}, Tool: "send", Touches: "It sends a letter."},
 		&Answer{Ask: testAsk, Verdict: VerdictYes, By: ByPerson},
-		&ToolStart{For: CallRef{2, 0}, Tool: "send", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest},
-		&ToolEnd{For: &CallRef{2, 1}, Outcome: OutcomeDenied},
+		&ToolStart{For: CallRef{Answer: 2, Block: 0}, Tool: "send", Call: "c", Effect: EffectOnce, ArgsSHA256: testDigest},
+		&ToolEnd{For: &CallRef{Answer: 2, Block: 1}, Outcome: OutcomeDenied},
 	))
 	if err != nil {
 		t.Fatal(err)
@@ -357,7 +357,80 @@ func TestIDs(t *testing.T) {
 }
 
 // FuzzReader feeds whole logs. What is taken must come back the same after it is written again.
+// innerLog has an outer call with three inner ones: one that runs, one that is asked for and runs, one that is denied.
+func innerLog() []Body {
+	in := func(n int) CallRef { return CallRef{Answer: 3, Block: 0, In: 4, Nth: n} }
+	begin := func(n int) *ToolStart {
+		return &ToolStart{For: in(n), Tool: "send", Effect: EffectOnce, Args: "{}", ArgsSHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}
+	}
+	return []Body{
+		testStart(testRun), &User{Text: "hello"},
+		&Assistant{Raw: testDigest, Blocks: []Block{{Type: BlockToolCall, Call: "a", Tool: "script", Args: "{}"}}, Stop: StopTools},
+		&ToolStart{For: CallRef{Answer: 3}, Tool: "script", Call: "a", Effect: EffectOuter, ArgsSHA256: testDigest},
+		begin(1), &ToolEnd{Start: 5, Outcome: OutcomeOK, Text: "t"},
+		&Ask{Ask: testAsk, For: in(2), Tool: "send", Touches: "It sends."}, &Answer{Ask: testAsk, Verdict: VerdictYes, By: ByPerson},
+		begin(2), &ToolEnd{Start: 9, Outcome: OutcomeOK, Text: "t"}, // 10
+		&ToolEnd{For: new(in(3)), Outcome: OutcomeDenied, Text: "no"},
+		&ToolEnd{Start: 4, Outcome: OutcomeOK, Text: "t"},
+	}
+}
+
+func TestInnerCalls(t *testing.T) {
+	whole := innerLog()
+	if _, err := readAll(makeLog(t, whole...)); err != nil {
+		t.Fatal(err)
+	}
+	in := func(ref CallRef) *ToolStart {
+		s := *whole[4].(*ToolStart)
+		s.For = ref
+		return &s
+	}
+	at := CallRef{Answer: 3, In: 4, Nth: 1}
+	changed := func(change func(*ToolStart)) *ToolStart { s := in(at); change(s); return s }
+	for name, c := range map[string]struct {
+		after int // how many entries of the log stand before it
+		body  Body
+	}{
+		"no outer call":                   {3, in(CallRef{Answer: 3, In: 2, Nth: 1})},
+		"an outer call that is over":      {12, in(CallRef{Answer: 3, In: 4, Nth: 4})},
+		"a gap":                           {6, in(CallRef{Answer: 3, In: 4, Nth: 3})},
+		"the same number again":           {6, in(at)},
+		"another block":                   {4, in(CallRef{Answer: 3, Block: 1, In: 4, Nth: 1})},
+		"two at once":                     {5, in(CallRef{Answer: 3, In: 4, Nth: 2})},
+		"the outer call ends first":       {5, &ToolEnd{Start: 4, Outcome: OutcomeOK}},
+		"it ends before a question":       {7, &ToolEnd{Start: 4, Outcome: OutcomeOK}},
+		"a second question":               {7, &Ask{Ask: testAsk, For: CallRef{Answer: 3, In: 4, Nth: 2}, Tool: "send", Touches: "It."}},
+		"the question is jumped over":     {7, in(CallRef{Answer: 3, In: 4, Nth: 3})},
+		"in without nth":                  {4, in(CallRef{Answer: 3, In: 4})},
+		"nth without in":                  {4, in(CallRef{Answer: 3, Nth: 1})},
+		"an inner outer call":             {4, changed(func(s *ToolStart) { s.Effect = EffectOuter })},
+		"an id of the provider":           {4, changed(func(s *ToolStart) { s.Call = "a" })},
+		"no arguments":                    {4, changed(func(s *ToolStart) { s.Args = "" })},
+		"other arguments":                 {4, changed(func(s *ToolStart) { s.Args = `{"a":1}` })},
+		"arguments of a call that is not": {3, &ToolStart{For: CallRef{Answer: 3}, Tool: "x", Call: "a", Effect: EffectOnce, ArgsSHA256: testDigest, Args: "{}"}},
+	} {
+		var chain Chain
+		for _, b := range whole[:c.after] {
+			data, _, err := chain.Line(NewEntry(testTime, b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := chain.Read(data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := chain
+		if _, _, err := chain.Line(NewEntry(testTime, c.body)); err == nil {
+			t.Errorf("%s was taken", name)
+		}
+		if chain != before {
+			t.Errorf("%s moved the chain", name)
+		}
+	}
+}
+
 func FuzzReader(f *testing.F) {
+	f.Add(makeLog(f, innerLog()...))
 	whole := makeLog(f, allKinds()...)
 	f.Add(whole)
 	f.Add(whole[:len(whole)-9])

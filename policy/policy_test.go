@@ -17,6 +17,9 @@ func TestTheZeroValueOpensNothing(t *testing.T) {
 	if p.MayUse("small") || p.MayFetch(u) || p.Reads("mcp__mail__list") || p.AfterMark(true) != Ask || p.AfterMark(false) != Deny {
 		t.Error("it opens something")
 	}
+	if p.Limits.Inner() != 200 || (Limits{InnerCalls: 3}).Inner() != 3 {
+		t.Error("agent.limits.inner_calls")
+	}
 	if p.Questions.Timeout() != time.Hour || p.Questions.Most() != 20 {
 		t.Errorf("%v and %d", p.Questions.Timeout(), p.Questions.Most())
 	}

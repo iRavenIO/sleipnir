@@ -171,6 +171,7 @@ func justCompacted(entries []log.Entry) bool {
 func cutPoint(entries []log.Entry, tail int) uint64 {
 	covered, calls := uint64(1), 0
 	whole := make([]bool, len(entries))
+	inner := map[uint64]bool{}
 	for i, e := range entries {
 		switch body := e.Body.(type) {
 		case *log.Compact:
@@ -181,8 +182,12 @@ func cutPoint(entries []log.Entry, tail int) uint64 {
 					calls++
 				}
 			}
+		case *log.ToolStart:
+			inner[e.Seq] = body.For.In != 0
 		case *log.ToolEnd:
-			calls--
+			if !inner[body.Start] && (body.For == nil || body.For.In == 0) {
+				calls--
+			}
 		}
 		whole[i] = calls == 0
 	}
@@ -199,7 +204,9 @@ func cutPoint(entries []log.Entry, tail int) uint64 {
 				size += len(b.Text) + len(b.Tool) + len(b.Args)
 			}
 		case *log.ToolEnd:
-			size += len(body.Text)
+			if !inner[body.Start] {
+				size += len(body.Text)
+			}
 		}
 	}
 	return to
@@ -235,6 +242,10 @@ func (b *builder) kept(entries []log.Entry, c compaction) string {
 			if !body.Ignored {
 				answers[body.Ask] = body
 			}
+		case *log.Ask:
+			if body.For.In != 0 {
+				blocks[body.For] = log.Block{Tool: body.Tool, Args: body.Args}
+			}
 		case *log.Assistant:
 			for i, bl := range body.Blocks {
 				if bl.Type == log.BlockToolCall {
@@ -243,6 +254,9 @@ func (b *builder) kept(entries []log.Entry, c compaction) string {
 			}
 		case *log.ToolStart:
 			started[e.Seq] = body.For
+			if body.For.In != 0 {
+				blocks[body.For] = log.Block{Tool: body.Tool, Args: body.Args}
+			}
 			writes[e.Seq] = body.After != ""
 		}
 	}
@@ -272,14 +286,18 @@ func (b *builder) kept(entries []log.Entry, c compaction) string {
 			if b.withheld[e.Seq] {
 				text = withheld
 			}
-			if body.Outcome == log.OutcomeDenied || body.Outcome == log.OutcomeUnknown {
+			switch {
+			case body.Outcome != log.OutcomeDenied && body.Outcome != log.OutcomeUnknown:
+			case ref.In == 0:
 				lost = append(lost, fmt.Sprintf("- Entry %d, %s: %s. %s", e.Seq, body.Outcome, call(ref), quote(text)))
+			case blocks[ref].Tool != "": // no request holds the result of an inner call
+				lost = append(lost, fmt.Sprintf("- Entry %d, %s, made by the call of entry %d: %s", e.Seq, body.Outcome, ref.In, call(ref)))
 			}
 			if writes[body.Start] && (body.Outcome == log.OutcomeOK || body.Outcome == log.OutcomeUnknown) {
 				row := "- " + quote(pathOf(blocks[ref].Args))
 				wrote = append(slices.DeleteFunc(wrote, func(old string) bool { return old == row }), row) // the newest last
 			}
-			if body.Cut != nil && !b.withheld[e.Seq] {
+			if body.Cut != nil && !b.withheld[e.Seq] && ref.In == 0 {
 				refs = append(refs, fmt.Sprintf("- ref %s, %d bytes: %s", body.Cut.Blob, body.Cut.Size, call(ref)))
 			}
 		}

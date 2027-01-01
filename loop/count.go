@@ -125,6 +125,9 @@ func same(entries []log.Entry) int {
 	for _, e := range slices.Backward(entries) {
 		switch body := e.Body.(type) {
 		case *log.ToolStart:
+			if body.For.In != 0 {
+				continue // a script may have a reason, and it has a limit of its own
+			}
 			if newest == nil {
 				newest = body
 			}

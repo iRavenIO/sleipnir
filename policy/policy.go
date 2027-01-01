@@ -8,6 +8,7 @@ import "time"
 const (
 	defaultTimeout = 60
 	defaultMax     = 20
+	defaultInner   = 200
 )
 
 // Policy is what holds for one run. The caller gives it merged and checked. The zero value is the strict one: it allows
@@ -53,6 +54,15 @@ type Limits struct {
 	Turns      int
 	Minutes    int
 	ModelCalls int
+	InnerCalls int // agent.limits.inner_calls: how many calls one call can make. 0 is 200
+}
+
+// Inner is how many calls one call can make.
+func (l Limits) Inner() int {
+	if l.InnerCalls == 0 {
+		return defaultInner
+	}
+	return l.InnerCalls
 }
 
 // Questions says how a run may ask the person.

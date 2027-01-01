@@ -49,8 +49,9 @@ type line struct {
 
 // Chain checks and makes the lines of one log in their order. Its zero value stands before the first line.
 type Chain struct {
-	last uint64
-	prev string
+	last  uint64
+	prev  string
+	outer *outerCalls // never changed, so a copy of a chain goes on by itself
 }
 
 // Next is the number of the entry that comes next.
@@ -72,6 +73,9 @@ func (c *Chain) Read(data []byte) (Entry, error) {
 		return Entry{}, errors.New("a log begins with start, and start stands nowhere else")
 	}
 	if err := e.Body.check(e.Seq); err != nil {
+		return Entry{}, fmt.Errorf("%s: %w", e.Body.Kind(), err)
+	}
+	if err := c.follow(e); err != nil {
 		return Entry{}, fmt.Errorf("%s: %w", e.Body.Kind(), err)
 	}
 	sum := sha256.Sum256(data)

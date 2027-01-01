@@ -1,6 +1,8 @@
 package log
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -269,18 +271,34 @@ const (
 	EffectRepeat Effect = "repeat"
 	// EffectOnce is everything else. The runtime never runs such a call again by itself.
 	EffectOnce Effect = "once"
+	// EffectOuter does nothing itself and makes other calls, each with its own entries. It may run again. Only a tool of
+	// this module has it.
+	EffectOuter Effect = "outer"
 )
 
 // CallRef names a tool call of an answer by its place: the number of the Assistant entry and the index in its blocks,
 // from 0. A provider's id can come twice, a place cannot.
+//
+// A call that another call makes is an inner one. It has the place of the outer call, and In and Nth beside it: the
+// ToolStart of the outer call, and its own number among the inner calls, from 1.
 type CallRef struct {
 	Answer uint64 `json:"answer"`
 	Block  int    `json:"block"`
+	In     uint64 `json:"in,omitzero"`
+	Nth    int    `json:"nth,omitzero"`
 }
 
 func (r CallRef) check(seq uint64) error {
 	if r.Block < 0 {
 		return errors.New("block is under 0")
+	}
+	if (r.In == 0) != (r.Nth == 0) || r.Nth < 0 {
+		return errors.New("in and nth stand together")
+	}
+	if r.In != 0 {
+		if err := earlier("in", r.In, seq); err != nil {
+			return err
+		}
 	}
 	return earlier("answer", r.Answer, seq)
 }
@@ -289,10 +307,12 @@ func (r CallRef) check(seq uint64) error {
 type ToolStart struct {
 	For  CallRef `json:"for"`
 	Tool string  `json:"tool"`
-	// Call is the provider's id of the call, only carried.
+	// Call is the provider's id of the call, only carried. An inner call has none.
 	Call       string `json:"call"`
 	Effect     Effect `json:"effect"`
 	ArgsSHA256 string `json:"args_sha256"`
+	// Args are the arguments of an inner call. Those of any other call stand in the answer.
+	Args string `json:"args,omitzero"`
 	// After is the SHA-256 of what the call will leave in place of Before, for a tool that writes files. Before is empty if
 	// there was nothing; else it names the blob with the old content.
 	Before string `json:"before,omitzero"`
@@ -312,8 +332,18 @@ func (b *ToolStart) check(seq uint64) error {
 			}
 		}
 	}
-	return first(b.For.check(seq), need("tool", b.Tool), need("call", b.Call), checkDigest(b.ArgsSHA256),
-		oneOf("effect", b.Effect, EffectRead, EffectRepeat, EffectOnce))
+	if b.For.In == 0 {
+		if b.Args != "" {
+			return errors.New("the arguments stand in the answer")
+		}
+		if err := need("call", b.Call); err != nil {
+			return err
+		}
+	} else if sum := sha256.Sum256([]byte(b.Args)); b.Call != "" || b.Args == "" || b.ArgsSHA256 != hex.EncodeToString(sum[:]) || b.Effect == EffectOuter {
+		return errors.New("an inner call has its arguments with their digest, no id, and is no outer one")
+	}
+	return first(b.For.check(seq), need("tool", b.Tool), checkDigest(b.ArgsSHA256),
+		oneOf("effect", b.Effect, EffectRead, EffectRepeat, EffectOnce, EffectOuter))
 }
 
 // Outcome says how a tool call ended.

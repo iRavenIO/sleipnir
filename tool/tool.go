@@ -36,6 +36,16 @@ type Call struct {
 	Before, After string
 	// Paths are the rules of the run about files. A tool that reaches files asks them about each one.
 	Paths policy.Paths
+	// Inner makes another call, for a tool of the class outer. It is nil for every other tool. The call goes the whole way
+	// of a call of the model: rules, a question, the log. An error says that the run has to stop: Run gives it back at once.
+	// After a crash Run is called again and must make the same calls in the same order; what is over comes from the log.
+	Inner func(ctx context.Context, tool string, args jsontext.Value) (Inner, error)
+}
+
+// Inner is what an inner call came to. Its text goes to the outer tool and never to the model.
+type Inner struct {
+	Outcome log.Outcome
+	Text    string
 }
 
 // Preparer is a tool that looks at a call before it begins. It changes nothing. A Denied refuses the call. After any

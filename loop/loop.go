@@ -123,7 +123,9 @@ func newRun(cfg Config, id, model string) (*Run, error) {
 			return nil, fmt.Errorf("loop: no provider takes %.80q as the name of a tool", name)
 		case twice:
 			return nil, fmt.Errorf("loop: two tools have the name %s", name)
-		case !slices.Contains([]log.Effect{log.EffectRead, log.EffectRepeat, log.EffectOnce}, effect):
+		case effect == log.EffectOuter && !isOfThisModule(t):
+			return nil, fmt.Errorf("loop: tool %s cannot have the effect class outer", name)
+		case !slices.Contains([]log.Effect{log.EffectRead, log.EffectRepeat, log.EffectOnce, log.EffectOuter}, effect):
 			return nil, fmt.Errorf("loop: tool %s has the unknown effect class %q", name, effect)
 		case !isObject(string(t.Schema())):
 			return nil, fmt.Errorf("loop: the schema of tool %s is no JSON object", name)
