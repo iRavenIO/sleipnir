@@ -154,6 +154,23 @@ for line in command.stdout:
 
 The policy decides about these tools as about every other one. [`docs/events.md`](docs/events.md) has the form of the lines.
 
+### Tools of MCP servers
+
+`--mcp <name>=<address>` gives a run the tools of a server that speaks the Model Context Protocol over HTTP. The flag can come several times. In Go it is `mcp.Open`, and `mcp.Restore` for a run that is taken up.
+
+```bash
+sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --root . --log ~/runs/logs --state ~/runs/state --url https://gateway.example --key-file ~/runs/key --door openai_chat --model <model>
+```
+
+- **Names.** A tool is named `mcp__<server>__<tool>`. A tool whose whole name no provider takes is left out, and the error output says so.
+- **Nothing that a server says about itself decides anything.** Its tools are of the class `once`, unless `agent.mcp.read` names them. Without `agent.mcp.allow` the servers of the flags are allowed. Each call needs a rule or a yes, as with every other tool.
+- **The definitions stay.** They go into the log when the run begins, and no server is asked for them again. A run that goes on needs the same servers in the flags, because the log holds no address.
+- **Hidden characters.** A server whose definitions hold a character that nobody sees is refused. A description is cut at 2 KiB.
+- **Many tools.** With more than 40 definitions the model gets `tool_search` and `tool_call` in their place. The call that `tool_call` makes has the rules, the question and the place in the log of its own tool.
+- **A call is sent once.** If the answer is lost, its outcome is `unknown`, also after a status such as 502. Only a tool of the class `read` is tried once more.
+- **Every result marks the run**, see "Text from outside".
+- **No sign-in.** The client holds no secret and does no OAuth, and it reaches only public addresses.
+
 ## From the log to a request
 
 `loop.Messages` builds the next request from the log and the blobs that it names, and from nothing else. The order never changes during a run: the tools, Sleipnir's own system text, the texts of the caller, the messages. A provider keeps the start of a request that it has seen before, so a new entry only adds at the end. Three kinds of entries change what stands before: `retry`, `withhold` and `compact`. They also take away the signed thinking that was bound to the old form.
@@ -228,7 +245,7 @@ The policy decides about each call by the name of the tool, in this order:
 | `agent.paths.deny` | Patterns of paths that can be neither read nor written |
 | `agent.paths.readonly` | Patterns of paths that cannot be written |
 | `agent.paths.stranger` | Patterns of paths that hold what a stranger wrote. Reading one marks the run, and `**` marks it from its first entry |
-| `agent.mcp.read` | The policy answers for it, but the loop has no tool yet that needs it |
+| `agent.mcp.read` | Whole names of MCP tools that change nothing. Every other MCP tool counts as one that can change something and is never sent twice |
 
 The policy is not kept in the log. Whoever takes a run up gives it anew, and a rule that denies wins over a yes in the log. With `ResumeOptions.Anew` no yes in the log counts at all; that is for a log that lies where others can write.
 
