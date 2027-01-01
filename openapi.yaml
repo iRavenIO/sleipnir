@@ -9,7 +9,7 @@ paths:
     post:
       operationId: createRun
       summary: Makes a run and hands it to a worker (sleipnir.run.create; every signed-in user; a key with sleipnir.run for its client).
-      description: "The task and the instructions go into the log of the run and nowhere else. Errors: 400 invalid_request, policy_unsupported; 403 forbidden for a key, which has no token of the user from which the run could get its credential, and for an application without the scope huginn.call; 409 idempotency_conflict, and with an origin origin_closed, origin_too_old, origin_too_early and 403 origin_not_allowed; 502 tools_unavailable; 503 not_ready, credential_unavailable, store_unavailable, key_service_unavailable."
+      description: "The task and the instructions go into the log of the run and nowhere else. Errors: 400 invalid_request, policy_unsupported; 403 forbidden for a key, which has no token of the user from which the run could get its credential, and for an application without the scope huginn.call; 409 idempotency_conflict, policy_required for a run of a client, and with an origin origin_closed, origin_too_old, origin_too_early and 403 origin_not_allowed; 502 tools_unavailable; 503 not_ready, credential_unavailable, store_unavailable, key_service_unavailable."
       parameters:
         - name: Idempotency-Key
           in: header
