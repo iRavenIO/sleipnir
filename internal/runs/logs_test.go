@@ -150,6 +150,11 @@ func TestRemove_LeavesNothingOfTheRunAndItsSubagents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	b.all[gone+"/"] = nil // the folder alone, which is no object
+	if err := l.Remove(t.Context(), gone); err != nil {
+		t.Fatal(err)
+	}
+	delete(b.all, gone+"/")
 	for name := range b.all {
 		if !strings.HasPrefix(name, stays+"/") {
 			t.Errorf("%s is left", name)

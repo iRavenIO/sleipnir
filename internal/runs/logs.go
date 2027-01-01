@@ -8,7 +8,10 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"slices"
+	"strings"
 
+	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/sealer"
 
 	"github.com/iRavenIO/sleipnir/log/objstore"
@@ -130,6 +133,8 @@ func (l *Logs) Remove(ctx context.Context, run string) error {
 	}
 	for {
 		page, err := objects.List(ctx, l.folder(run), "")
+		// While somebody else removes the same run, a store can list a folder that has just lost its last object.
+		page = slices.DeleteFunc(page, func(o blob.Object) bool { return strings.HasSuffix(o.Key, "/") })
 		if err != nil || len(page) == 0 {
 			return err
 		}
