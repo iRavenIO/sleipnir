@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/cache"
 	"github.com/iRavenIO/odin/pkg/clock"
@@ -341,8 +343,11 @@ func TestWorkers(t *testing.T) {
 		side("from the request to the end", func(t *testing.T) {
 			s := w.scene(t, says())
 			env := append(slices.Clone(w.env), "ODIN_BASE_URL="+s.variable("ODIN_BASE_URL"), "ODIN_KEYSERVICE_TOKEN_FILE="+w.tokenFile("work"))
-			w.service(t, Work, env)
 			base := w.service(t, API, w.env)
+			nc := got(nats.Connect(w.stack.Var("ODIN_QUEUE_URL")))(t)
+			t.Cleanup(nc.Close)
+			told := got(nc.SubscribeSync("odin.live.sleipnir.>"))(t)
+			must(t, nc.Flush())
 			me := w.issuer.Token(t, nil)
 			status, made := ask(t, base, me, "POST", "/runs", `{"task":"`+marker+`"}`)
 			if status != http.StatusCreated {
@@ -350,7 +355,12 @@ func TestWorkers(t *testing.T) {
 			}
 			id := made["id"].(string)
 			_ = openStream(t, base, me, id, "") // nobody reads this one, and the run does not wait for it
-			live := eventsOf(t, openStream(t, base, me, id, ""))
+			following := openStream(t, base, me, id, "")
+			w.service(t, Work, env)
+			live, text := eventsOf(t, following)
+			if text != "Done." {
+				t.Errorf("before its entry came %q", text)
+			}
 			var now map[string]any
 			s.until(t, 15*time.Second, "the end", func() bool {
 				_, now = ask(t, base, me, "GET", "/runs/"+id, "")
@@ -376,7 +386,12 @@ func TestWorkers(t *testing.T) {
 			if len(all.Entries) != len(live) || all.Next != nil || all.Entries[0]["kind"] != "start" {
 				t.Fatalf("%d entries, and %d events", len(all.Entries), len(live))
 			}
-			late := eventsOf(t, openStream(t, base, me, id, "1"))
+			late, _ := eventsOf(t, openStream(t, base, me, id, "1"))
+			for m, err := told.NextMsg(time.Second); err == nil; m, err = told.NextMsg(100 * time.Millisecond) {
+				if bytes.Contains(m.Data, []byte(id)) && bytes.Contains(m.Data, []byte("Done.")) {
+					t.Error("a message holds the text of the model in clear")
+				}
+			}
 			for i, e := range all.Entries {
 				if e["seq"] != float64(i+1) || fmt.Sprint(e) != fmt.Sprint(live[i]) || i > 0 && fmt.Sprint(e) != fmt.Sprint(late[i-1]) {
 					t.Errorf("entry %d is not the same everywhere", i+1)
@@ -617,8 +632,8 @@ func openStream(t *testing.T, base, token, id, last string) io.Reader {
 	return a.Body
 }
 
-// eventsOf reads the entries of a stream up to the end of the run.
-func eventsOf(t *testing.T, stream io.Reader) (out []map[string]any) {
+// eventsOf reads the entries of a stream up to the end of the run, and the text that came before its entry.
+func eventsOf(t *testing.T, stream io.Reader) (out []map[string]any, text string) {
 	t.Helper()
 	lines := bufio.NewScanner(stream)
 	lines.Buffer(nil, 32<<20)
@@ -627,14 +642,24 @@ func eventsOf(t *testing.T, stream io.Reader) (out []map[string]any) {
 		if !ok {
 			continue
 		}
-		var e struct{ Entry map[string]any }
+		var e struct {
+			Type, Text string
+			Entry      map[string]any
+		}
 		must(t, json.Unmarshal([]byte(data), &e))
+		if e.Type == "delta" {
+			text += e.Text
+			continue
+		}
+		if e.Entry["kind"] == "assistant" && text == "" {
+			text = "nothing"
+		}
 		if out = append(out, e.Entry); e.Entry["kind"] == "end" {
-			return out
+			return out, text
 		}
 	}
 	t.Fatalf("the stream ended after %d entries: %v", len(out), lines.Err())
-	return nil
+	return nil, ""
 }
 
 // variable gives a variable of the scene.

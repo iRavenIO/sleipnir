@@ -194,7 +194,7 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 - **A user sees only their own runs.** Another user's run is `404`.
 - **A policy is refused** with `policy_unsupported`, and never passed over. Every tool call of a run is a question to the person, until the service can take a policy.
 - **Limits only go down.** One above that of the service is refused.
-- **The task stands in the log and nowhere else**: in no column, no line of the service and no message. Each run has a key of its own, which the key service seals. Whoever has only the object store reads nothing.
+- **The text of a run stands in the log and nowhere else**: in no column and no line of the service. Text that is still arriving goes through the queue sealed, and no stream keeps it. Each run has a key of its own, which the key service seals. Whoever has only the object store reads nothing.
 - **What breaks off is finished.** The same request sent again goes on with the run that it made. A create that nobody repeats is removed after an hour, and a removal is carried on every 10 minutes.
 
 ### Follow a run
@@ -202,6 +202,8 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 The stream sends server-sent events. An `entry` has its number in the log as its id, so a browser that lost the connection goes on where it was. What it sends comes from the log alone, so a client that comes late gets everything.
 
 An event `ask` holds a question that waits for an answer.
+
+An event `delta` holds text that the model is still writing: `{"type":"delta","answer":7,"text":"..."}`. It has no id, because it is not in the log. Put the parts with the same `answer` together. Drop them when the entry `assistant` or `end` comes, or a part with another `answer`: then the call was made again. A client that came in the middle of an answer gets no parts of it, only the entry. What the model thinks and what it gives to a tool are not sent before their entry.
 
 An event `gap` ends the stream: `{"type":"gap","after":12}`. Ask again with that number. It comes when the client took longer than 30 seconds for one event, when another worker took the run, when the service ends, and after 10 minutes, so that a client shows its token again. A slow client never holds up the run.
 
