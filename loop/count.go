@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/log"
 )
 
@@ -156,4 +157,77 @@ func (r *Run) mayAsk() error {
 		return &endError{CauseTurns}
 	}
 	return r.mayCall()
+}
+
+const (
+	// bytesPerToken says how a text is counted that no provider has counted yet. In a script whose letters have several
+	// bytes a letter is often a token, so bytes come nearer than letters.
+	bytesPerToken = 3
+	// minReserve is the least that stays free in the window, in tokens.
+	minReserve = 16_000
+	// minWindow is the smallest window that leaves room for the work beside the reserve.
+	minWindow = 2 * minReserve
+)
+
+// reserve is what stays free of a window.
+func reserve(window int) int { return max(window*15/100, minReserve) }
+
+// part is a size in tokens. In a small window it is that fraction of the room.
+func part(size, window, fraction int) int {
+	if window == 0 {
+		return size
+	}
+	return min(size, (window-reserve(window))/fraction)
+}
+
+// room is how many tokens a request may have. The answer must fit behind it, but it never takes more than half.
+func (r *Run) room() int {
+	return r.window - max(reserve(r.window), min(r.cfg.MaxTokens, r.window/2))
+}
+
+// tokens says how large a request is. The provider has counted all up to the last answer, and only what came since is an
+// estimate. After a compaction, or without a count, all of it is one.
+func tokens(req *door.Request, entries []log.Entry) int {
+	for _, e := range slices.Backward(entries) {
+		if e.Body.Kind() == log.KindCompact {
+			break
+		}
+		a, ok := e.Body.(*log.Assistant)
+		if !ok {
+			continue
+		}
+		counted := a.Usage.Input + a.Usage.CacheRead + a.Usage.CacheWrite + a.Usage.Output
+		size, found := 0, false
+	behind:
+		for _, m := range slices.Backward(req.Messages) {
+			for _, b := range slices.Backward(m.Blocks) {
+				if b.Answer == e.Seq {
+					found = true
+					break behind
+				}
+				size += blockSize(b)
+			}
+		}
+		if counted == 0 || !found {
+			break
+		}
+		return counted + size/bytesPerToken
+	}
+	size := len(req.System1)
+	for _, t := range req.Tools {
+		size += len(t.Name) + len(t.Description) + len(t.Schema)
+	}
+	for _, s := range req.System2 {
+		size += len(s)
+	}
+	for _, m := range req.Messages {
+		for _, b := range m.Blocks {
+			size += blockSize(b)
+		}
+	}
+	return size / bytesPerToken
+}
+
+func blockSize(b door.Block) int {
+	return max(len(b.Text)+len(b.Tool)+len(b.Args), len(b.Opaque))
 }

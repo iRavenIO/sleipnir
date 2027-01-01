@@ -7,12 +7,14 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/tool"
 )
 
 // Blobs gives the blobs that a log names. A log.Store is one.
@@ -45,6 +47,11 @@ const (
 // changed. So an entry that changes what stands before takes away the thinking behind the change that is older than
 // itself. What comes later is bound to the new form and stays.
 func Messages(ctx context.Context, entries []log.Entry, blobs Blobs) (*door.Request, error) {
+	return messages(ctx, entries, blobs, uint64(len(entries)), shapeWhole)
+}
+
+// messages builds a request from the entries up to the number to. What later entries say about these holds all the same.
+func messages(ctx context.Context, entries []log.Entry, blobs Blobs, to uint64, s shape) (*door.Request, error) {
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("%w: it is empty", ErrLog)
 	}
@@ -52,7 +59,10 @@ func Messages(ctx context.Context, entries []log.Entry, blobs Blobs) (*door.Requ
 	if !ok {
 		return nil, fmt.Errorf("%w: it does not begin with start", ErrLog)
 	}
-	b := &builder{calls: map[log.CallRef]string{}, used: map[string]bool{}, starts: map[uint64]log.CallRef{}, withheld: map[uint64]bool{}}
+	b := &builder{calls: map[log.CallRef]string{}, used: map[string]bool{}, starts: map[uint64]log.CallRef{}, withheld: map[uint64]bool{}, shape: s}
+	if s != shapeWhole {
+		b.unsigned = append(b.unsigned, between{0, math.MaxUint64})
+	}
 	form, err := b.changes(entries, start.Fmt)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrLog, err)
@@ -64,8 +74,8 @@ func Messages(ctx context.Context, entries []log.Entry, blobs Blobs) (*door.Requ
 		return nil, err
 	}
 	b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: "This run began on " + entries[0].At.UTC().Format("2006-01-02") + " (UTC)."})
-	for _, e := range entries[1:] {
-		if err := b.entry(e); err != nil {
+	for _, e := range entries[1:max(to, 1)] {
+		if err := b.entry(entries, e); err != nil {
 			return nil, fmt.Errorf("%w: entry %d: %w", ErrLog, e.Seq, err)
 		}
 	}
@@ -76,11 +86,12 @@ func Messages(ctx context.Context, entries []log.Entry, blobs Blobs) (*door.Requ
 
 type builder struct {
 	request door.Request
+	shape   shape
 
 	// What later entries change of earlier ones.
 	withheld   map[uint64]bool
 	unsigned   []between // Answers to requests from between these entries lose their signed thinking.
-	compaction []*log.Compact
+	compaction []compaction
 
 	// calls are the open calls of the last answer with their ids in the request. starts are the calls that began.
 	calls   map[log.CallRef]string
@@ -120,7 +131,7 @@ func (b *builder) changes(entries []log.Entry, form int) (int, error) {
 			}
 			b.unsigned = append(b.unsigned, between{slices.Min(body.Entries), e.Seq})
 		case *log.Compact:
-			if err := b.compact(body); err != nil {
+			if err := b.compact(compaction{body, e.Seq}); err != nil {
 				return 0, fmt.Errorf("entry %d: %w", e.Seq, err)
 			}
 			b.unsigned = append(b.unsigned, between{0, e.Seq})
@@ -130,7 +141,7 @@ func (b *builder) changes(entries []log.Entry, form int) (int, error) {
 }
 
 // compact adds a compaction. One that covers earlier ones takes their place.
-func (b *builder) compact(c *log.Compact) error {
+func (b *builder) compact(c compaction) error {
 	if c.From < 2 {
 		return errors.New("a compaction covers the start")
 	}
@@ -188,17 +199,21 @@ func (b *builder) fixed(ctx context.Context, start *log.Start, blobs Blobs) erro
 	return nil
 }
 
-func (b *builder) entry(e log.Entry) error {
+func (b *builder) entry(entries []log.Entry, e log.Entry) error {
 	for _, c := range b.compaction {
 		if e.Seq == c.From {
 			if len(b.calls) > 0 {
 				return errors.New("a compaction begins between a call and its result")
 			}
-			b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: c.Summary})
+			b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: b.kept(entries, c)})
+			b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: summaryText(c.Summary)})
 		}
 		if c.From <= e.Seq && e.Seq <= c.To {
 			return nil
 		}
+	}
+	if b.shape == shapeMessages && e.Body.Kind() != log.KindUser {
+		return nil
 	}
 	switch body := e.Body.(type) {
 	case *log.User:
@@ -311,6 +326,12 @@ func (b *builder) result(seq uint64, end *log.ToolEnd) error {
 	if b.withheld[seq] {
 		bl.Text = withheld
 	}
+	switch {
+	case b.shape == shapeNoResults:
+		bl.Text = resultGone
+	case b.shape == shapeShortResults && len(bl.Text) > shortResult:
+		bl.Text = clip(bl.Text, shortResult) + "\n" + "[The rest of this result was left out.]"
+	}
 	b.add(door.RoleUser, bl)
 	b.release()
 	return nil
@@ -322,7 +343,7 @@ func resultText(end *log.ToolEnd) string {
 	if c := end.Cut; c != nil {
 		// The cut may stand inside a letter, and half a letter is no UTF-8.
 		head, tail := strings.ToValidUTF8(end.Text[:c.Head], "\ufffd"), strings.ToValidUTF8(end.Text[c.Head:], "\ufffd")
-		return fmt.Sprintf("%s\n[The result is cut here. It has %d bytes. The whole is blob %s.]\n%s", head, c.Size, c.Blob, tail)
+		return fmt.Sprintf("%s\n[The result is cut here. It has %d bytes. Read the rest with %s, ref %s.]\n%s", head, c.Size, tool.ReadResultName, c.Blob, tail)
 	}
 	if end.Text == "" && end.Outcome != log.OutcomeOK {
 		return string(end.Outcome)

@@ -401,7 +401,7 @@ func TestASleepRightBeforeTheEnd(t *testing.T) {
 	if err := r.takeItems(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.ask(t.Context()); err != nil {
+	if err := r.ask(t.Context(), must[*door.Request](t)(r.request(t.Context()))); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.end(t.Context(), CauseDone, textEnded); err != nil {

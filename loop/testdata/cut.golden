@@ -9,4 +9,4 @@
 {"role":"assistant"}
 {"type":"tool_call","call":"a","tool":"clock","args":"{\"n\": 1}"}
 {"role":"user"}
-{"type":"tool_result","text":"beg�\n[The result is cut here. It has 1048576 bytes. The whole is blob e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.]\n�end","call":"a"}
+{"type":"tool_result","text":"beg�\n[The result is cut here. It has 1048576 bytes. Read the rest with read_result, ref e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.]\n�end","call":"a"}

@@ -55,7 +55,7 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: it does not begin with start", ErrLog)
 	}
-	r.id, r.model, r.person, r.limits = start.Run, start.Model, start.Person, start.Limits
+	r.id, r.model, r.person, r.limits, r.window = start.Run, start.Model, start.Person, start.Limits, start.Window
 	for _, e := range entries {
 		r.remember(e)
 	}
@@ -93,7 +93,7 @@ func (r *Run) resumes() int {
 			if body.Slept == 0 {
 				n++
 			}
-		case *log.Assistant, *log.ToolEnd, *log.User, *log.Answer:
+		case *log.Assistant, *log.Compact, *log.ToolEnd, *log.User, *log.Answer:
 			n = 0
 		}
 	}
@@ -129,7 +129,7 @@ func (o *openEntries) see(e log.Entry) {
 	switch body := e.Body.(type) {
 	case *log.ModelStart:
 		o.model = e.Seq
-	case *log.Assistant, *log.End:
+	case *log.Assistant, *log.Compact, *log.End:
 		o.model = 0
 	case *log.ToolStart:
 		o.calls[e.Seq] = body.For
