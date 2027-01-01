@@ -18,6 +18,7 @@ import (
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/policy"
+	"github.com/iRavenIO/sleipnir/tool/host"
 )
 
 // settings are what the flags of run say. Nothing else says anything: no file in the work folder, no variable.
@@ -41,6 +42,7 @@ type settings struct {
 	events        bool
 	leave         bool // a question ends the program
 	answer        *log.Answer
+	host          []host.Spec
 }
 
 // list is a flag that can come several times.
@@ -51,7 +53,7 @@ func (l *list) Set(s string) error { *l = append(*l, s); return nil }
 
 func readFlags(args []string, errs io.Writer) (settings, error) {
 	var s settings
-	var taskFile, keyFile, policyFile, input, onAsk, answer, words string
+	var taskFile, keyFile, policyFile, input, onAsk, answer, words, hostFile string
 	var system, read list
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	f.SetOutput(errs)
@@ -79,6 +81,7 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	f.StringVar(&onAsk, "on-ask", "", "leave: a question ends the program and not the run. The exit code is then 5")
 	f.StringVar(&answer, "answer", "", "<id>=yes or <id>=no: the answer to the question with which the program left")
 	f.StringVar(&words, "words", "", "a text for the model that goes with --answer")
+	f.StringVar(&hostFile, "host-tools", "", "a JSON file with tools of the program that starts this one. It needs --input json")
 	f.BoolVar(&s.events, "events", false, "write each entry of the log to the output")
 	if err := f.Parse(args); err != nil {
 		return s, err
@@ -95,6 +98,8 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 		return s, errors.New("with --on-ask leave nothing is read from the input, so --input has no meaning")
 	case answer != "" && s.run == "" || words != "" && answer == "":
 		return s, errors.New("--answer needs --run, and --words needs --answer")
+	case hostFile != "" && !s.json:
+		return s, errors.New("--host-tools needs --input json, because the results come there")
 	case s.url == "" || s.model == "" || s.root == "" || s.logs == "" || s.state == "":
 		return s, errors.New("--url, --model, --root, --log and --state are needed")
 	case s.task != "" && taskFile != "":
@@ -140,7 +145,7 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 		s.read[name] = dir
 	}
 	// What the run can read it can also give away, and what it can write would be its own rule.
-	files := append([]string{s.logs, s.state, keyFile, policyFile}, system...)
+	files := append([]string{s.logs, s.state, keyFile, policyFile, hostFile}, system...)
 	for _, dir := range slices.Concat([]string{s.root}, slices.Collect(mapValues(s.read))) {
 		for _, file := range files {
 			if inside, err := isInside(file, dir); err != nil {
@@ -192,6 +197,15 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 		}
 		sum := sha256.Sum256(text)
 		s.policies = []string{hex.EncodeToString(sum[:])}
+	}
+	if hostFile != "" {
+		text, err := os.ReadFile(hostFile)
+		if err != nil {
+			return s, err
+		}
+		if s.host, err = host.Read(text); err != nil {
+			return s, fmt.Errorf("--host-tools: %w", err)
+		}
 	}
 	if s.policy.Model.Allow == nil { // whoever gives the flags gives the policy too
 		s.policy.Model.Allow = []string{s.model}

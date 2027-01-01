@@ -345,7 +345,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 				if err := r.closeOuter(ctx, start.seq, textStopped); err != nil {
 					return err
 				}
-				if err := r.lose(ctx, start); err != nil {
+				if err := r.settle(ctx, t, start, b.Args); err != nil {
 					return err
 				}
 				if read {
@@ -469,24 +469,50 @@ func (r *Run) prepare(ctx context.Context, t knownTool, args string) (plan tool.
 
 // runCall runs a call whose start stands in the log and writes how it ended. A failure of the store stays with the run.
 func (r *Run) runCall(ctx context.Context, t knownTool, seq uint64, start *log.ToolStart, args string) {
-	end := &log.ToolEnd{Start: seq}
 	if t.effect != log.EffectRead && r.cfg.Keeper.Note(context.WithoutCancel(ctx), r.id, seq) != nil {
-		end.Outcome, end.Text = log.OutcomeError, textNoNote
-	} else {
-		outcome, result := r.try(ctx, t, tool.Call{
-			Name: fmt.Sprintf("%s/%d", r.id, seq), Args: jsontext.Value(args), Before: start.Before, After: start.After, Paths: r.cfg.Policy.Paths,
-		})
-		end.Outcome = outcome
-		// The mark comes first, so no crash leaves the result without it.
-		if result.Outside && r.mark(ctx, seq, t.Name()) != nil {
-			return
-		}
-		if err := r.setText(ctx, end, result.Text); err != nil {
-			r.fail(err)
-			return
+		_, _ = r.append(ctx, &log.ToolEnd{Start: seq, Outcome: log.OutcomeError, Text: textNoNote})
+		return
+	}
+	outcome, result := r.try(ctx, t, r.callOf(seq, start, args))
+	_ = r.over(ctx, seq, t.Name(), outcome, result)
+}
+
+func (r *Run) callOf(seq uint64, start *log.ToolStart, args string) tool.Call {
+	return tool.Call{Name: fmt.Sprintf("%s/%d", r.id, seq), Args: jsontext.Value(args), Before: start.Before, After: start.After, Paths: r.cfg.Policy.Paths}
+}
+
+// over writes what a call came to.
+func (r *Run) over(ctx context.Context, seq uint64, name string, outcome log.Outcome, result tool.Result) error {
+	end := &log.ToolEnd{Start: seq, Outcome: outcome}
+	// The mark comes first, so no crash leaves the result without it.
+	if result.Outside {
+		if err := r.mark(ctx, seq, name); err != nil {
+			return err
 		}
 	}
-	_, _ = r.append(ctx, end)
+	if err := r.setText(ctx, end, result.Text); err != nil {
+		r.fail(err)
+		return err
+	}
+	_, err := r.append(ctx, end)
+	return err
+}
+
+// settle closes a call that began before the program stopped and that does not run again. If its tool can tell what
+// became of it, the model reads that.
+func (r *Run) settle(ctx context.Context, t knownTool, start startedCall, args string) error {
+	teller, ok := t.Tool.(tool.Recoverer)
+	if !ok || t.effect != start.effect || ctx.Err() != nil {
+		return r.lose(ctx, start)
+	}
+	how, result := tell(ctx, teller, r.callOf(start.seq, start.body, args))
+	switch how {
+	case cameBack:
+		return r.over(ctx, start.seq, t.Name(), log.OutcomeOK, result)
+	case hasFailed:
+		return r.over(ctx, start.seq, t.Name(), log.OutcomeError, result)
+	}
+	return r.lose(ctx, start)
 }
 
 // try runs a call and says how it ended. A call that was lost is tried once more if it changes nothing or guards itself.
@@ -531,14 +557,22 @@ const (
 // runTool makes one try. A tool that panics is lost like one whose line was cut: the run goes on, and the other calls
 // come to their end. An error that is both Unknown and Failed is Unknown, since one step may have acted before another
 // failed.
-func runTool(ctx context.Context, t tool.Tool, call tool.Call) (h how, result tool.Result) {
+func runTool(ctx context.Context, t tool.Tool, call tool.Call) (how, tool.Result) {
+	return guard(ctx, t.Run, call)
+}
+
+func tell(ctx context.Context, t tool.Recoverer, call tool.Call) (how, tool.Result) {
+	return guard(ctx, t.Recover, call)
+}
+
+func guard(ctx context.Context, do func(context.Context, tool.Call) (tool.Result, error), call tool.Call) (h how, result tool.Result) {
 	defer func() {
 		if p := recover(); p != nil {
 			h, result = wasLost, tool.Result{Text: fmt.Sprintf("the tool broke: %v", p)}
 		}
 	}()
 	call.Args = call.Args.Clone() // a tool may write into them, and a second try needs them whole
-	result, err := t.Run(ctx, call)
+	result, err := do(ctx, call)
 	if err == nil {
 		return cameBack, result
 	}

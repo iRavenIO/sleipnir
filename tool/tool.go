@@ -54,6 +54,19 @@ type Preparer interface {
 	Prepare(ctx context.Context, call Call) (Plan, error)
 }
 
+// Recoverer is a tool that can be asked what became of a call which began before the program stopped, and which the loop
+// does not run again. Recover runs nothing. It gives the result, a Failed if the call changed nothing, or any other error
+// if it cannot tell.
+type Recoverer interface {
+	Recover(ctx context.Context, call Call) (Result, error)
+}
+
+// Outward is a tool that says whether it reaches places outside. Once text from outside has entered a run, a call of such
+// a tool needs a yes.
+type Outward interface {
+	IsOutward() bool
+}
+
 // Plan says what a call will change. It stands in the log before the call begins, so after a crash the tool can tell
 // whether the call was done, and a person can undo it.
 type Plan struct {

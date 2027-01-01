@@ -141,6 +141,11 @@ func newRun(cfg Config, id, model string) (*Run, error) {
 	return r, nil
 }
 
+// Definition is a tool as the model reads it. Its SHA-256 stands in the start of a log.
+func Definition(t tool.Tool) ([]byte, error) {
+	return json.Marshal(door.Tool{Name: t.Name(), Description: t.Description(), Schema: t.Schema()})
+}
+
 // Start begins a new run. The task waits in the inbox before the log begins, so no crash can leave a run without it.
 func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	r, err := newRun(cfg, c.Run, c.Model)
@@ -192,7 +197,7 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 		if t.Name() == tool.AskName && !c.Person {
 			continue
 		}
-		definition, err := json.Marshal(door.Tool{Name: t.Name(), Description: t.Description(), Schema: t.Schema()})
+		definition, err := Definition(t)
 		if err != nil {
 			return nil, err
 		}

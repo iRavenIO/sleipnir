@@ -112,6 +112,46 @@ To go on with a run, give `--run <id>` and the other flags again, and `--message
 - **A log can be an older copy.** If a backup or a program that synchronises folders has put the folder of the logs back, add `--restored`. Only you can know that. The run then ends with `older_copy`, because a step that it has done may be missing in the log. Start it once more with a message to go on.
 - **`--state`** names a file that keeps how far each run has come. It finds an older copy by itself, if the file was not put back too. So it must lie outside the folder of the logs. Do not delete it.
 
+### Tools of the program that starts the command
+
+With `--host-tools` the program that starts the command brings tools of its own. Their names begin with `host__`. This parent has one that counts words:
+
+```json
+[{"name":"host__count_words","description":"Counts the words of a text.","effect":"read",
+  "schema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}]
+```
+
+```python
+import json, subprocess, sys
+
+command = subprocess.Popen(
+    ["sleipnir", "run", "--input", "json", "--host-tools", "tools.json", *sys.argv[1:]],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+
+def send(item):
+    command.stdin.write(json.dumps(item) + "\n")
+    command.stdin.flush()
+
+for line in command.stdout:
+    event = json.loads(line)
+    if event["type"] == "host":
+        words = len(event["args"]["text"].split())
+        send({"type": "host_answer", "id": event["id"], "outcome": "done", "text": str(words)})
+    elif event["type"] == "ask":
+        send({"type": "answer", "ask": event["ask"], "answer": "yes" if event["tool"] == "host__count_words" else "no"})
+    elif event["type"] == "result":
+        print(event["result"])
+```
+
+| Member of a tool | What it says |
+|---|---|
+| `effect` | `read` changes nothing. `repeat` changes something, and a call with the same name twice is one step. `once` is everything else, and such a call is never sent again |
+| `outside` | `true` if the tool reads what strangers write or reaches places outside. Its result marks the run, and after that a call of it needs a yes |
+| `recover` | `true` if the parent can tell by the name of a call what became of it. After a crash it is asked, in place of an outcome `unknown` |
+| `timeout_seconds` | How long an answer may take: 300 unless it says otherwise, and at most 1800 |
+
+The policy decides about these tools as about every other one. [`docs/events.md`](docs/events.md) has the form of the lines.
+
 ## From the log to a request
 
 `loop.Messages` builds the next request from the log and the blobs that it names, and from nothing else. The order never changes during a run: the tools, Sleipnir's own system text, the texts of the caller, the messages. A provider keeps the start of a request that it has seen before, so a new entry only adds at the end. Three kinds of entries change what stands before: `retry`, `withhold` and `compact`. They also take away the signed thinking that was bound to the old form.

@@ -170,7 +170,7 @@ func (r *Run) runInner(ctx context.Context, ref log.CallRef, b log.Block) (tool.
 			return r.closeInner(ctx, &log.ToolEnd{For: &ref, Outcome: log.OutcomeDenied}, denied)
 		}
 	} else if !known || !r.mayGoOn(t, start.Effect, b) {
-		if err := r.lose(ctx, startedCall{seq, start.Effect, start}); err != nil {
+		if err := r.settle(ctx, t, startedCall{seq, start.Effect, start}, b.Args); err != nil {
 			return tool.Inner{}, err
 		}
 		_, _, end = r.innerState(ref)

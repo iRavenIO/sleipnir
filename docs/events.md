@@ -6,6 +6,7 @@
 |---|---|---|
 | `entry` | With `--events`, for each entry that this start of the program writes to the log | `entry`: the line of the log as it is, with its number in `seq` |
 | `ask` | With `--events` or `--input json`, when a question waits | `ask` (its id), `tool`, `touches` (one sentence about the call), `args` (the arguments, as text), `until` (when the answer becomes no) |
+| `host` | With `--host-tools`, when a tool of the parent is called | `id`, `method`, `call`, `tool`, `args`, see "Calls of the parent" |
 | `refused` | With `--input json`, for a line of the input that is no item | `error` |
 | `result` | Always, as the last line, once a run is open | See below |
 
@@ -54,6 +55,7 @@ With `--input json` each line of the input is one item:
 {"type":"message","text":"Look at the tests too."}
 {"type":"answer","ask":"sla_01KDHZY0V0000000000000000B","answer":"yes"}
 {"type":"answer","ask":"sla_01KDHZY0V0000000000000000B","answer":"no","words":"Not in that folder."}
+{"type":"host_answer","id":"h1","outcome":"done","text":"7"}
 {"type":"interrupt"}
 {"type":"stop"}
 ```
@@ -61,3 +63,28 @@ With `--input json` each line of the input is one item:
 - `answer` is `yes`, `yes_for_this_run` or `no`. To answer a question of the model itself, send `yes` with the text in `words`.
 - `interrupt` ends the step in flight, and the run waits for a message. `stop` ends the run.
 - When the input ends, nobody can answer any more: each question gets a no, and a run that waits for a message stops.
+
+## Calls of the parent
+
+With `--host-tools` the command asks its parent by a line `host` and waits for the item `host_answer` with the same `id`. Several lines can wait at the same time, and the answers can come in any order.
+
+```json
+{"type":"host","id":"h1","method":"tool","call":"slr_01KDHZY0V0000000000000000A/5","tool":"host__count_words","args":{"text":"one two"}}
+{"type":"host_answer","id":"h1","outcome":"done","text":"2"}
+```
+
+| `method` | What the parent does |
+|---|---|
+| `tool` | It runs the call. `call` is the name of the call: the same name twice is the same step |
+| `outcome` | It runs nothing and says what became of the call with this name. This comes only after a crash, for a tool with `"recover":true` |
+
+| `outcome` of the answer | What it means |
+|---|---|
+| `done` | The tool has done it. `text` is the result for the model |
+| `error` | The call failed and changed nothing. `text` says why |
+| `unknown` | Nobody knows what became of it |
+
+- The call stands in the log before the line is written. So a call of the class `once` is never sent a second time.
+- If the answer does not come in time, or the input ends before it, the outcome of a `once` or `repeat` call is `unknown`. A call of the class `read` or `repeat` is first sent once more with a new `id`.
+- A line of the input that is no JSON may have been an answer. So every call that waits is taken as lost.
+- An answer that comes after that is `refused`. The same is true after an interrupt.

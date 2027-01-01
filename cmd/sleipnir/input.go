@@ -13,6 +13,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/tool"
+	"github.com/iRavenIO/sleipnir/tool/host"
 )
 
 // desk takes what comes from the person, or from the program in their place, and puts it into the inbox of the run.
@@ -22,6 +23,7 @@ type desk struct {
 	look  func() // tells the run that something has come
 	leave func() // tells the run that nobody is there any more
 	show  *show
+	host  *parent
 	json  bool
 
 	order       sync.Mutex // held while an item is put, so that the items stand in the order of what they change here
@@ -59,6 +61,7 @@ func (d *desk) read(in io.Reader) {
 			d.show.refused(err)
 		}
 	}
+	d.host.lose(true)
 	d.leave()
 	d.change()
 }
@@ -68,29 +71,52 @@ func (d *desk) take(line string) error {
 		return d.takeText(line)
 	}
 	var v struct {
-		Type   string      `json:"type"`
-		Text   string      `json:"text"`
-		Ask    string      `json:"ask"`
-		Answer log.Verdict `json:"answer"`
-		Words  string      `json:"words"`
+		Type string `json:"type"`
 	}
-	if err := json.Unmarshal([]byte(line), &v, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal([]byte(line), &v); err != nil {
+		d.host.lose(false) // this may have been the answer of the host
 		return err
 	}
-	if v.Type != "message" && v.Text != "" || v.Type != "answer" && (v.Ask != "" || v.Answer != "" || v.Words != "") {
-		return errors.New("this item has a member of another type")
-	}
+	read := func(item any) error { return json.Unmarshal([]byte(line), item, json.RejectUnknownMembers(true)) }
 	switch v.Type {
 	case "message":
-		return d.message(v.Text)
+		var m struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := read(&m); err != nil {
+			return err
+		}
+		return d.message(m.Text)
 	case "answer":
-		return d.put(&log.Answer{Ask: v.Ask, Verdict: v.Answer, By: log.ByPerson, Words: v.Words})
-	case "interrupt":
-		return d.signal(log.SignalInterrupt)
-	case "stop":
-		return d.signal(log.SignalStop)
+		var a struct {
+			Type   string      `json:"type"`
+			Ask    string      `json:"ask"`
+			Answer log.Verdict `json:"answer"`
+			Words  string      `json:"words"`
+		}
+		if err := read(&a); err != nil {
+			return err
+		}
+		return d.put(&log.Answer{Ask: a.Ask, Verdict: a.Answer, By: log.ByPerson, Words: a.Words})
+	case "host_answer":
+		var a struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+			host.Answer
+		}
+		if err := read(&a); err != nil {
+			a.Outcome = "" // it has come, and nobody can read it
+			return errors.Join(err, d.host.answer(a.ID, a.Answer))
+		}
+		return d.host.answer(a.ID, a.Answer)
+	case "interrupt", "stop":
+		if err := read(&v); err != nil {
+			return err
+		}
+		return d.signal(log.SignalType(v.Type))
 	}
-	return errors.New("the type of an item is message, answer, interrupt or stop")
+	return errors.New("the type of an item is message, answer, host_answer, interrupt or stop")
 }
 
 const howToAnswer = "Answer yes, always (yes for the rest of this run) or no. Words behind the no go to the model."

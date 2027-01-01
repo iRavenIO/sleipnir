@@ -8,6 +8,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/policy"
+	"github.com/iRavenIO/sleipnir/tool"
 )
 
 // No check makes a model deaf to a text that it reads. So once a text from outside has entered a run, nothing leaves the
@@ -35,6 +36,9 @@ type verdict struct {
 // isOutward says whether a tool reaches out of the run.
 func (r *Run) isOutward(name string) bool {
 	_, reaches := r.tools[name].Tool.(Reacher)
+	if t, ok := r.tools[name].Tool.(tool.Outward); ok && t.IsOutward() {
+		return true
+	}
 	return reaches || name == "fetch" || strings.HasPrefix(name, "mcp__")
 }
 
