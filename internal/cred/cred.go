@@ -192,6 +192,9 @@ type passed struct {
 }
 
 func (d *passed) Call(ctx context.Context, req *door.Request, opt door.Options, emit func(door.Event)) (*door.Answer, error) {
+	if d.pass.Client != "" && d.pass.Ceiling < 1 {
+		return nil, door.ErrNoCeiling
+	}
 	token, err := d.pass.Token(ctx)
 	if err != nil {
 		return nil, err
