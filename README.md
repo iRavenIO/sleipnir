@@ -239,6 +239,7 @@ The policy decides about each call by the name of the tool, in this order:
 | `agent.model.allow` | The models that a run may ask. With any other the run ends with the cause `policy` |
 | `agent.limits.turns`, `.minutes`, `.model_calls` | Of these and the limits of the caller the lower one holds |
 | `agent.limits.inner_calls` | How many calls one call can make: 200 unless it says otherwise |
+| `agent.script` | Whether the model may run a program that calls the tools. `false`, the default, is the stricter value |
 | `agent.ask.timeout_minutes`, `agent.ask.max` | How long a question waits, and how many a run may ask: 60 and 20 |
 | `agent.fetch.allow` | The hosts with paths that `fetch` may read without a question |
 | `agent.tainted` | What becomes of outward calls once text from outside has entered the run: `ask` (the default), `deny` or `allow` |
@@ -299,13 +300,43 @@ The calls of one answer are decided together: the model wrote them before it rea
 
 ## A call that makes other calls
 
-A tool can have the effect class `outer`. Such a tool does nothing itself and makes other calls, as a script does. There is no such tool yet; the log and the loop are ready for one.
+A tool can have the effect class `outer`. Such a tool does nothing itself and makes other calls, as a script does (see "A script of the model").
 
 - **An inner call goes the whole way of any other:** the policy, a question to the person, the effect class, the mark and the log.
-- **Its `tool_start` names the outer call** with `in`, its own place among the inner calls with `nth`, and holds its arguments. The reader refuses a log in which a number is missing, two inner calls are open, or an outer call ends first.
+- **Its `tool_start` names the outer call** with `in`, its own place among the inner calls with `nth`, and holds its arguments. Only inner calls of the class `read` are open side by side. The reader refuses a log in which a number is missing, any other inner call is open beside one, or an outer call ends first.
 - **Its result goes to the outer tool** and never into a request.
 - **After a crash the outer call runs again from its beginning.** Inner calls that are over give what the log holds. One of the class `once` that was in flight gives `unknown`. If the outer call now makes another inner call than before, it ends with `unknown`.
 - **Only a tool of this module can be an outer one.** An inner call cannot be an outer one too, nor the tool `script`, `agent` or `hand_in`, and its arguments have at most 1 MiB.
+
+### A script of the model
+
+A model that needs forty files asks forty times, and every result stays in its context. With the tool `script` it writes the loop once, and only what the program prints comes back. The tool is there only if `agent.script` is `true`.
+
+```python
+for i, r in enumerate(together([("read", {"path": p}) for p in ["a.txt", "b.txt"]])):
+    if r.ok and "needle" in r.text:
+        print(i)
+```
+
+- **The language is Starlark.** It looks like Python and has no file, no network, no clock and no random number, so after a crash the same program makes the same calls.
+- **A tool is a function** with named arguments: `read(path="a")`. `call("its-name", ...)` reaches a tool whose name is no identifier. `together([...])` makes several calls, and those that only read run side by side.
+- **A result has `ok`, `text` and `unknown`.** A call that fails does not end the program.
+- **Each call has its own rule,** its own question and its own place in the log, as above. The tool `script` itself needs no rule besides `agent.script`, and a rule can still take it away.
+- **The program runs in a child process:** the same executable, with an empty environment and two pipes. It is stopped over 256 MiB of memory, because Starlark cannot bound that. The child looks at its memory itself, and on Linux the run looks too.
+- **Other limits:** a million steps, 64 KiB of source, 4 MiB of output, and the running time of the run.
+
+In Go the tool is `script.New`, and the main function of the program has to begin with `script.Child()`.
+
+The same task with and without the tool, with a model that plays a script: find which of 40 files of 3.7 KB hold a word.
+
+| | Requests | Characters of all messages sent |
+|---|---|---|
+| One call for each file | 41 | 3,185,233 |
+| One program | 2 | 549 |
+
+A real model writes longer programs and may ask for several files at once. For two or three calls a program does not pay.
+
+`go.starlark.net` (BSD-3-Clause) is the interpreter in Go, from the authors of Bazel, where the language comes from. It is a dependency because a language of our own would be one that no model knows.
 
 ## Files
 

@@ -10,6 +10,8 @@ import (
 	"syscall"
 
 	"golang.org/x/term"
+
+	"github.com/iRavenIO/sleipnir/tool/script"
 )
 
 // version is set when a release is built.
@@ -35,6 +37,7 @@ type streams struct {
 }
 
 func main() {
+	script.Child()
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	os.Exit(command(context.Background(), os.Args[1:], streams{

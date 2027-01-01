@@ -35,7 +35,7 @@ func (r *Run) isOwn(name string) bool {
 	switch name {
 	case tool.ReadResultName, tool.AskName:
 		return true
-	case tool.SearchName, tool.CallName:
+	case tool.SearchName, tool.CallName, tool.ScriptName:
 		t, known := r.tools[name]
 		return known && isOfThisModule(t.Tool)
 	}

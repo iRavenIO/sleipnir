@@ -45,6 +45,10 @@ func (r *Run) isOutward(name string) bool {
 // judgeCall says what the policy makes of a call.
 func (r *Run) judgeCall(name, args string) verdict {
 	v := verdict{Decision: r.cfg.Policy.Tool(name, r.person), why: textForbidden, target: name}
+	if name == tool.ScriptName && !r.cfg.Policy.Script {
+		v.Decision = policy.Deny
+		return v
+	}
 	rule, named := r.cfg.Policy.Rule(name)
 	if r.isOwn(name) && !named {
 		v.Decision = policy.Allow

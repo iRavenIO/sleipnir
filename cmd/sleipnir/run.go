@@ -28,6 +28,7 @@ import (
 	"github.com/iRavenIO/sleipnir/tool/files"
 	"github.com/iRavenIO/sleipnir/tool/host"
 	"github.com/iRavenIO/sleipnir/tool/mcp"
+	"github.com/iRavenIO/sleipnir/tool/script"
 )
 
 // The exit codes of run.
@@ -106,8 +107,12 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	tools, err := s.withScript(slices.Concat(root.Tools(), host.Tools(s.host, caller.ask), remote), old)
+	if err != nil {
+		return 0, err
+	}
 	cfg := loop.Config{
-		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: slices.Concat(root.Tools(), host.Tools(s.host, caller.ask), remote), Points: caller.points(s.points), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
+		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: tools, Points: caller.points(s.points), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
 		Asker: func(ask log.Ask, until time.Time) {
 			d.ask(ask, until)
 			out.ask(ask, until)
@@ -208,6 +213,30 @@ func (s *settings) remote(ctx context.Context, old []log.Entry, store log.Store,
 		return nil, wrong{fmt.Errorf("--mcp: %w", err)}
 	}
 	return tools, nil
+}
+
+// withScript adds the tool that runs a program, if the policy allows it. A run that goes on keeps what it began with, and
+// the loop denies the tool if the policy no longer allows it.
+func (s *settings) withScript(tools []tool.Tool, old []log.Entry) ([]tool.Tool, error) {
+	wanted := s.policy.Script
+	if len(old) > 0 {
+		start, ok := old[0].Body.(*log.Start)
+		wanted = ok && slices.ContainsFunc(start.Tools, func(t log.ToolRef) bool { return t.Name == tool.ScriptName })
+	}
+	if !wanted {
+		return tools, nil
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("the tool %s: %w", tool.ScriptName, err)
+	}
+	var names []string
+	for _, t := range tools {
+		if t.Effect() != log.EffectOuter {
+			names = append(names, t.Name())
+		}
+	}
+	return append(tools, script.New(program, names)), nil
 }
 
 // openLog opens the log of the run, or makes an empty one. What the log says about the run must fit the flags.

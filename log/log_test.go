@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -392,6 +393,17 @@ func TestInnerCalls(t *testing.T) {
 	if _, err := readAll(makeLog(t, whole...)); err != nil {
 		t.Fatal(err)
 	}
+	// Calls of the class read are open side by side, and end in any order.
+	look := func(n int) *ToolStart {
+		s := *whole[4].(*ToolStart)
+		s.For.Nth, s.Effect = n, EffectRead
+		return &s
+	}
+	beside := append(slices.Clone(whole[:4]), look(1), look(2), &ToolEnd{For: new(CallRef{Answer: 3, In: 4, Nth: 3}), Outcome: OutcomeDenied}, look(4),
+		&ToolEnd{Start: 6, Outcome: OutcomeOK}, &ToolEnd{Start: 5, Outcome: OutcomeOK}, &ToolEnd{Start: 8, Outcome: OutcomeOK}, &ToolEnd{Start: 4, Outcome: OutcomeOK})
+	if _, err := readAll(makeLog(t, beside...)); err != nil {
+		t.Fatal(err)
+	}
 	in := func(ref CallRef) *ToolStart {
 		s := *whole[4].(*ToolStart)
 		s.For = ref
@@ -402,26 +414,33 @@ func TestInnerCalls(t *testing.T) {
 	for name, c := range map[string]struct {
 		after int // how many entries of the log stand before it
 		body  Body
+		in    []Body // another log than the whole one
 	}{
-		"no outer call":                   {3, in(CallRef{Answer: 3, In: 2, Nth: 1})},
-		"an outer call that is over":      {12, in(CallRef{Answer: 3, In: 4, Nth: 4})},
-		"a gap":                           {6, in(CallRef{Answer: 3, In: 4, Nth: 3})},
-		"the same number again":           {6, in(at)},
-		"another block":                   {4, in(CallRef{Answer: 3, Block: 1, In: 4, Nth: 1})},
-		"two at once":                     {5, in(CallRef{Answer: 3, In: 4, Nth: 2})},
-		"the outer call ends first":       {5, &ToolEnd{Start: 4, Outcome: OutcomeOK}},
-		"it ends before a question":       {7, &ToolEnd{Start: 4, Outcome: OutcomeOK}},
-		"the question is jumped over":     {7, in(CallRef{Answer: 3, In: 4, Nth: 3})},
-		"in without nth":                  {4, in(CallRef{Answer: 3, In: 4})},
-		"nth without in":                  {4, in(CallRef{Answer: 3, Nth: 1})},
-		"an inner outer call":             {4, changed(func(s *ToolStart) { s.Effect = EffectOuter })},
-		"an id of the provider":           {4, changed(func(s *ToolStart) { s.Call = "a" })},
-		"no arguments":                    {4, changed(func(s *ToolStart) { s.Args = "" })},
-		"other arguments":                 {4, changed(func(s *ToolStart) { s.Args = `{"a":1}` })},
-		"arguments of a call that is not": {3, &ToolStart{For: CallRef{Answer: 3}, Tool: "x", Call: "a", Effect: EffectOnce, ArgsSHA256: testDigest, Args: "{}"}},
+		"one that changes beside one that reads": {6, in(CallRef{Answer: 3, In: 4, Nth: 3}), beside},
+		"a question beside one that reads":       {6, &Ask{Ask: testAsk, For: CallRef{Answer: 3, In: 4, Nth: 3}, Tool: "send", Touches: "It sends."}, beside},
+		"the outer call ends before all reads":   {10, &ToolEnd{Start: 4, Outcome: OutcomeOK}, beside},
+		"no outer call":                          {3, in(CallRef{Answer: 3, In: 2, Nth: 1}), nil},
+		"an outer call that is over":             {12, in(CallRef{Answer: 3, In: 4, Nth: 4}), nil},
+		"a gap":                                  {6, in(CallRef{Answer: 3, In: 4, Nth: 3}), nil},
+		"the same number again":                  {6, in(at), nil},
+		"another block":                          {4, in(CallRef{Answer: 3, Block: 1, In: 4, Nth: 1}), nil},
+		"two at once":                            {5, in(CallRef{Answer: 3, In: 4, Nth: 2}), nil},
+		"the outer call ends first":              {5, &ToolEnd{Start: 4, Outcome: OutcomeOK}, nil},
+		"it ends before a question":              {7, &ToolEnd{Start: 4, Outcome: OutcomeOK}, nil},
+		"the question is jumped over":            {7, in(CallRef{Answer: 3, In: 4, Nth: 3}), nil},
+		"in without nth":                         {4, in(CallRef{Answer: 3, In: 4}), nil},
+		"nth without in":                         {4, in(CallRef{Answer: 3, Nth: 1}), nil},
+		"an inner outer call":                    {4, changed(func(s *ToolStart) { s.Effect = EffectOuter }), nil},
+		"an id of the provider":                  {4, changed(func(s *ToolStart) { s.Call = "a" }), nil},
+		"no arguments":                           {4, changed(func(s *ToolStart) { s.Args = "" }), nil},
+		"other arguments":                        {4, changed(func(s *ToolStart) { s.Args = `{"a":1}` }), nil},
+		"arguments of a call that is not":        {3, &ToolStart{For: CallRef{Answer: 3}, Tool: "x", Call: "a", Effect: EffectOnce, ArgsSHA256: testDigest, Args: "{}"}, nil},
 	} {
 		var chain Chain
-		for _, b := range whole[:c.after] {
+		if c.in == nil {
+			c.in = whole
+		}
+		for _, b := range c.in[:c.after] {
 			data, _, err := chain.Line(NewEntry(testTime, b))
 			if err != nil {
 				t.Fatal(err)
