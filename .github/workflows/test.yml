@@ -51,3 +51,35 @@ jobs:
         run: |
           make test GOFLAGS=-v 2>&1 | tee ../test.log
           if grep -e '--- SKIP' ../test.log; then exit 1; fi
+
+  stack:
+    name: Test the service on the development stack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The stack is that of odin, at the commit that go.mod names.
+      - name: Start the development stack
+        run: |
+          version="$(go list -m -f '{{.Version}}' github.com/iRavenIO/odin)"
+          git clone -q https://github.com/iRavenIO/odin ../odin
+          git -C ../odin checkout -q "${version##*-}"
+          ../odin/dev/up.sh
+      # Without the stack a test is skipped. Here it is there, so a skipped test is a failure.
+      - name: make itest
+        shell: bash
+        run: |
+          make itest 2>&1 | tee ../itest.log
+          if grep -e '--- SKIP' ../itest.log; then exit 1; fi
+      - name: The image starts
+        run: |
+          docker build -q -t sleipnir-test --build-arg VERSION=0.0.1 .
+          docker run --rm --read-only sleipnir-test version | grep 'sleipnir 0.0.1'
+      - name: What the stack said
+        if: failure()
+        run: docker compose -f ../odin/dev/compose.yaml logs --tail 200

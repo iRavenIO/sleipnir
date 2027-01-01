@@ -1,0 +1,129 @@
+openapi: 3.1.0
+info:
+  title: Sleipnir
+  version: "0.0.0"
+  license:
+    name: Apache-2.0
+paths:
+  /sleipnir/v1/runs:
+    post:
+      operationId: createRun
+      summary: Makes a run and hands it to a worker (sleipnir.run.create; every signed-in user).
+      description: "The task and the instructions go into the log of the run and nowhere else. Errors: 400 invalid_request, policy_unsupported; 409 idempotency_conflict; 502 tools_unavailable; 503 not_ready, store_unavailable, key_service_unavailable."
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: "The same key with the same body within 24 hours makes one run."
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [task]
+              properties:
+                task: { type: string, minLength: 1, description: "The first message of the person, up to 256 KiB." }
+                instructions: { type: string, description: "A text that stands before the task, up to 256 KiB." }
+                tools:
+                  type: array
+                  maxItems: 16
+                  uniqueItems: true
+                  items: { type: string }
+                  description: "Names of MCP servers out of the setting sleipnir.tools.servers."
+                limits:
+                  type: object
+                  additionalProperties: false
+                  description: "Each can only be lower than that of the service, which holds where one is missing."
+                  properties:
+                    turns: { type: integer, minimum: 1, description: "For each message of the person." }
+                    minutes: { type: integer, minimum: 1, description: "Of running time, for the whole run." }
+                    model_calls: { type: integer, minimum: 1, description: "For the whole run." }
+      responses:
+        "201":
+          description: the run, which waits for a worker
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "default": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listRuns
+      summary: The caller's runs, the newest first (sleipnir.run.read; every signed-in user for their own).
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: "next_cursor of the page before" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: a page of runs
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [runs, next_cursor]
+                properties:
+                  runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
+                  next_cursor: { type: [string, "null"] }
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getRun
+      summary: One run of the caller (sleipnir.run.read; every signed-in user for their own).
+      description: "Another user's run is 404 not_found."
+      responses:
+        "200":
+          description: the run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "default": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteRun
+      summary: Removes a run of the caller with its log (sleipnir.run.delete; every signed-in user for their own).
+      description: "After an error it can be sent again. Errors: 404 not_found; 409 run_active while a worker holds the run."
+      responses:
+        "204":
+          description: nothing is left of the run
+        "default": { $ref: "#/components/responses/Error" }
+components:
+  responses:
+    Error:
+      description: the refusal
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Run:
+      type: object
+      additionalProperties: false
+      required: [id, state, cause, counts, created_at, updated_at, ended_at]
+      properties:
+        id: { type: string }
+        state: { type: string, enum: [queued, running, waiting, ended] }
+        cause: { type: [string, "null"], description: "Why the run ended or waits." }
+        counts:
+          type: object
+          additionalProperties: false
+          required: [turns, model_calls, tool_calls]
+          properties:
+            turns: { type: integer }
+            model_calls: { type: integer }
+            tool_calls: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: { type: object }
+            request_id: { type: string }

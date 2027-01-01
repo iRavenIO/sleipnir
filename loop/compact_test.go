@@ -61,7 +61,7 @@ func (w *world) small(store log.Store) (*Run, error) {
 	r, err := Resume(w.t.Context(), w.config(store), ResumeOptions{})
 	if errors.Is(err, ErrNoRun) {
 		return Start(w.t.Context(), w.config(store), Create{
-			Run: w.id, Model: "small", Door: "anthropic_messages", Task: "Send six letters.", Person: true, Window: minWindow,
+			Run: w.id, Model: "small", Door: "anthropic_messages", Task: "Send six letters.", Person: true, Window: MinWindow,
 		})
 	}
 	return r, err
@@ -218,7 +218,7 @@ func TestWithoutAWindowNothingIsTakenOut(t *testing.T) {
 		t.Error("the run was made shorter")
 	}
 	w = newWorld(t, nil)
-	if _, err := Start(t.Context(), w.config(w.disk.Open(0, false)), Create{Run: w.id, Model: "m", Door: "openai_chat", Task: "Go.", Window: minWindow - 1}); err == nil {
+	if _, err := Start(t.Context(), w.config(w.disk.Open(0, false)), Create{Run: w.id, Model: "m", Door: "openai_chat", Task: "Go.", Window: MinWindow - 1}); err == nil {
 		t.Error("a window without room was taken")
 	}
 }
@@ -330,7 +330,7 @@ func TestTheKeptListHasABound(t *testing.T) {
 	for i := range 300 {
 		bodies = append(bodies, &log.User{Text: fmt.Sprintf("Message %d. %s", i, strings.Repeat("m", 1000))})
 	}
-	for _, window := range []int{0, minWindow, 200_000} {
+	for _, window := range []int{0, MinWindow, 200_000} {
 		list := listOf(t, window, bodies...)
 		if most := part(maxKept, window, 3) * bytesPerToken; len(list) > most || len(list) < most/2 {
 			t.Errorf("window %d: the list has %d bytes, its bound is %d", window, len(list), most)
@@ -341,7 +341,7 @@ func TestTheKeptListHasABound(t *testing.T) {
 		if !strings.Contains(list, "Message 299.") || strings.Contains(list, "Message 0.") || !strings.Contains(list, "and ") {
 			t.Errorf("window %d: the wrong messages are there", window)
 		}
-		if window != minWindow && (!strings.Contains(list, "Question 499.") || strings.Contains(list, "Question 0.")) {
+		if window != MinWindow && (!strings.Contains(list, "Question 499.") || strings.Contains(list, "Question 0.")) {
 			t.Errorf("window %d: the wrong questions are there", window)
 		}
 	}
@@ -475,7 +475,7 @@ func TestThinkingAroundACompaction(t *testing.T) {
 	w, _ := longTalk(t, nil)
 	cfg := w.config(w.disk.Open(0, false))
 	cfg.Door = door.NewMessages(server.URL, "test-key")
-	r := must[*Run](t)(Start(t.Context(), cfg, Create{Run: w.id, Model: "m", Door: "anthropic_messages", Task: "Go.", Person: true, Window: minWindow}))
+	r := must[*Run](t)(Start(t.Context(), cfg, Create{Run: w.id, Model: "m", Door: "anthropic_messages", Task: "Go.", Person: true, Window: MinWindow}))
 	goes(t, r, CauseDone)
 	if w.kinds(log.KindCompact) != 1 {
 		t.Fatalf("%d compactions", w.kinds(log.KindCompact))

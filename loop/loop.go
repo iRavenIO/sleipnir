@@ -194,8 +194,8 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	if c.Parent != nil {
 		r.depth = c.Parent.Depth
 	}
-	if c.Window != 0 && c.Window < minWindow {
-		return nil, fmt.Errorf("loop: a run needs a window of at least %d tokens, not %d", minWindow, c.Window)
+	if c.Window != 0 && c.Window < MinWindow {
+		return nil, fmt.Errorf("loop: a run needs a window of at least %d tokens, not %d", MinWindow, c.Window)
 	}
 	start := &log.Start{
 		Run: c.Run, Parent: c.Parent, Program: cfg.Program, Fmt: Fmt, Model: c.Model, Door: c.Door, Window: c.Window,

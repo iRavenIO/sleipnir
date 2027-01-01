@@ -67,8 +67,8 @@ func (r *Run) doorTo(next log.Model) (door.Door, error) {
 	switch {
 	case !r.cfg.Policy.MayUse(next.Model):
 		return nil, fmt.Errorf("the policy does not allow the model %q", next.Model)
-	case next.Window != 0 && next.Window < minWindow:
-		return nil, fmt.Errorf("a run needs a window of at least %d tokens, not %d", minWindow, next.Window)
+	case next.Window != 0 && next.Window < MinWindow:
+		return nil, fmt.Errorf("a run needs a window of at least %d tokens, not %d", MinWindow, next.Window)
 	case next.Door == r.now.Door:
 		return r.door, nil
 	case r.cfg.Doors == nil:

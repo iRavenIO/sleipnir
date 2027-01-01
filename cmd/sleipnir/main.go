@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/iRavenIO/sleipnir/internal/app"
 	"github.com/iRavenIO/sleipnir/tool/script"
 )
 
@@ -22,6 +23,11 @@ const usage = `sleipnir works with the runs of an agent on this computer.
   sleipnir run --task <text> --root <folder>   starts a run, or goes on with one
   sleipnir undo --root <folder> --log <file>   puts back the files that a run has written
   sleipnir version                             says which version this is
+
+As a part of Odin, with its settings in the environment:
+
+  sleipnir api                                 answers the requests of the service
+  sleipnir migrate                             brings its tables and streams up to date
 
 sleipnir run --help names all flags.
 
@@ -67,6 +73,11 @@ func command(ctx context.Context, args []string, std streams) int {
 			}
 		}()
 		return undo(ctx, args[1:], out, errs)
+	case app.Migrate, app.API:
+		if len(args) > 1 {
+			break
+		}
+		return serve(ctx, args[0], std)
 	case "version":
 		_, _ = fmt.Fprintf(out, "sleipnir %s, Apache License 2.0\n", version)
 		return 0

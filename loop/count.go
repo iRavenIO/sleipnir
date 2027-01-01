@@ -189,8 +189,8 @@ const (
 	bytesPerToken = 3
 	// minReserve is the least that stays free in the window, in tokens.
 	minReserve = 16_000
-	// minWindow is the smallest window that leaves room for the work beside the reserve.
-	minWindow = 2 * minReserve
+	// MinWindow is the smallest window that leaves room for the work beside the reserve.
+	MinWindow = 2 * minReserve
 )
 
 // reserve is what stays free of a window.
