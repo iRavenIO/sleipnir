@@ -3,8 +3,10 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -345,9 +347,12 @@ func TestWorkers(t *testing.T) {
 			if status != http.StatusCreated {
 				t.Fatalf("%d %v", status, made)
 			}
+			id := made["id"].(string)
+			_ = openStream(t, base, me, id, "") // nobody reads this one, and the run does not wait for it
+			live := eventsOf(t, openStream(t, base, me, id, ""))
 			var now map[string]any
 			s.until(t, 15*time.Second, "the end", func() bool {
-				_, now = ask(t, base, me, "GET", "/runs/"+made["id"].(string), "")
+				_, now = ask(t, base, me, "GET", "/runs/"+id, "")
 				return now["state"] == runs.Ended
 			})
 			if counts := now["counts"].(map[string]any); now["cause"] != loop.CauseDone || counts["model_calls"] != 1.0 {
@@ -358,6 +363,36 @@ func TestWorkers(t *testing.T) {
 			}
 			if out := w.out.String(); strings.Contains(out, marker) || strings.Contains(out, modelKey) {
 				t.Error("a log line holds the task or the key")
+			}
+
+			// Whoever follows from the start, comes late, or reads page by page gets the same entries.
+			_, page := read(t, base, me, "/runs/"+id+"/events")
+			var all struct {
+				Entries []map[string]any `json:"entries"`
+				Next    any              `json:"next_after"`
+			}
+			must(t, json.Unmarshal(page, &all))
+			if len(all.Entries) != len(live) || all.Next != nil || all.Entries[0]["kind"] != "start" {
+				t.Fatalf("%d entries, and %d events", len(all.Entries), len(live))
+			}
+			late := eventsOf(t, openStream(t, base, me, id, "1"))
+			for i, e := range all.Entries {
+				if e["seq"] != float64(i+1) || fmt.Sprint(e) != fmt.Sprint(live[i]) || i > 0 && fmt.Sprint(e) != fmt.Sprint(late[i-1]) {
+					t.Errorf("entry %d is not the same everywhere", i+1)
+				}
+			}
+			sum := all.Entries[0]["body"].(map[string]any)["system1"].(string)
+			if status, text := read(t, base, me, "/runs/"+id+"/blobs/"+sum); status != http.StatusOK || len(text) == 0 {
+				t.Errorf("the blob: %d", status)
+			}
+			if status, _ := read(t, base, me, "/runs/"+id+"/blobs/"+strings.Repeat("0", 64)); status != http.StatusNotFound {
+				t.Errorf("a blob that is not there: %d", status)
+			}
+			other := w.issuer.Token(t, nil)
+			for _, path := range []string{"/events", "/events/follow", "/blobs/" + sum} {
+				if status, _ := read(t, base, other, "/runs/"+id+path); status != http.StatusNotFound {
+					t.Errorf("%s of another user: %d", path, status)
+				}
 			}
 		})
 
@@ -467,6 +502,50 @@ func TestWorkers(t *testing.T) {
 			s.becomes(t, s.create(t), runs.Ended, loop.CauseDone, 30*time.Second)
 		})
 	})
+}
+
+// read gives an answer that may hold the text of a run.
+func read(t *testing.T, base, token, path string) (int, []byte) {
+	t.Helper()
+	r := got(http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/sleipnir/v1"+path, nil))(t)
+	r.Header.Set("Authorization", "Bearer "+token)
+	a := got(http.DefaultClient.Do(r))(t)
+	defer a.Body.Close()
+	return a.StatusCode, got(io.ReadAll(a.Body))(t)
+}
+
+// openStream follows a run from behind the entry last.
+func openStream(t *testing.T, base, token, id, last string) io.Reader {
+	t.Helper()
+	r := got(http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/sleipnir/v1/runs/"+id+"/events/follow", nil))(t)
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Last-Event-ID", last)
+	a := got(http.DefaultClient.Do(r))(t)
+	t.Cleanup(func() { _ = a.Body.Close() })
+	if a.StatusCode != http.StatusOK || a.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("%d %s", a.StatusCode, a.Header.Get("Content-Type"))
+	}
+	return a.Body
+}
+
+// eventsOf reads the entries of a stream up to the end of the run.
+func eventsOf(t *testing.T, stream io.Reader) (out []map[string]any) {
+	t.Helper()
+	lines := bufio.NewScanner(stream)
+	lines.Buffer(nil, 32<<20)
+	for lines.Scan() {
+		data, ok := strings.CutPrefix(lines.Text(), "data: ")
+		if !ok {
+			continue
+		}
+		var e struct{ Entry map[string]any }
+		must(t, json.Unmarshal([]byte(data), &e))
+		if out = append(out, e.Entry); e.Entry["kind"] == "end" {
+			return out
+		}
+	}
+	t.Fatalf("the stream ended after %d entries: %v", len(out), lines.Err())
+	return nil
 }
 
 // variable gives a variable of the scene.

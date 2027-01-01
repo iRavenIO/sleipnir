@@ -180,14 +180,27 @@ func (s *Store) Read(ctx context.Context, from uint64) ([]log.Entry, error) {
 
 var errChanged = errors.New("the log was changed by somebody who does not append")
 
-// catchUp reads what others have added behind the last entry that this store knows.
-func (s *Store) catchUp(ctx context.Context) error {
+// News gives the entries behind the last one that this store knows, and reads nothing else. It is for whoever follows a
+// log that another program writes.
+func (s *Store) News(ctx context.Context) ([]log.Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.news(ctx)
+}
+
+func (s *Store) news(ctx context.Context) (out []log.Entry, err error) {
 	chain := s.chain
-	if err := s.read(ctx, &chain, func(log.Entry) {}); err != nil {
-		return err
+	if err := s.read(ctx, &chain, func(e log.Entry) { out = append(out, e) }); err != nil {
+		return nil, err
 	}
 	s.chain = chain
-	return nil
+	return out, nil
+}
+
+// catchUp reads what others have added behind the last entry that this store knows.
+func (s *Store) catchUp(ctx context.Context) error {
+	_, err := s.news(ctx)
+	return err
 }
 
 // maxAtOnce is how many entries are fetched side by side. Each can have log.MaxLine bytes.

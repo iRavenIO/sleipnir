@@ -46,9 +46,10 @@ type Table interface {
 	Settle(ctx context.Context, id, holder string, o runs.Outcome) error
 }
 
-// Follower hears messages. *queue.Conn is one.
-type Follower interface {
+// Queue hears of runs and tells of them. *queue.Conn is one.
+type Queue interface {
 	Follow(ctx context.Context, subject string, h func(queue.Message)) error
+	PublishPlain(ctx context.Context, subject string, data any) error
 }
 
 // Worker holds runs.
@@ -57,7 +58,7 @@ type Worker struct {
 	// Open opens the log of a run with its sealed data key.
 	Open  func(ctx context.Context, id, sealedKey string) (log.Store, error)
 	Cache cache.Client
-	Queue Follower
+	Queue Queue
 	// Wake is the subject of the messages that name a run.
 	Wake string
 	// Max is the most runs that this copy holds.
@@ -316,7 +317,7 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken) (
 	if err != nil {
 		return out, err
 	}
-	cfg.Store, cfg.Keeper, cfg.Program, cfg.LeaveAtAsk = store, w.Table, w.Program, true
+	cfg.Store, cfg.Keeper, cfg.Program, cfg.LeaveAtAsk = w.relay(ctx, id, h, store), w.Table, w.Program, true
 	// The text can hold anything.
 	cfg.Report = func(string) { logx.Event(ctx, "run.reported", logx.ID(id)) }
 	r, err := loop.Resume(ctx, cfg, loop.ResumeOptions{RestoredBefore: got.RestoredBefore})

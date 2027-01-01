@@ -181,6 +181,9 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 | `GET /sleipnir/v1/runs` | The caller's runs, the newest first |
 | `GET /sleipnir/v1/runs/{id}` | One run: its state, its cause and its counts |
 | `DELETE /sleipnir/v1/runs/{id}` | Removes the run with its log. A run at work is refused with `run_active` |
+| `GET /sleipnir/v1/runs/{id}/events?after=` | The entries of the log behind a number, 200 at a time |
+| `GET /sleipnir/v1/runs/{id}/events/follow?after=` | The same as a stream, and then each new entry |
+| `GET /sleipnir/v1/runs/{id}/blobs/{sha256}` | A longer text that an entry names |
 
 [`openapi.yaml`](openapi.yaml) describes each of them.
 
@@ -189,6 +192,12 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 - **Limits only go down.** One above that of the service is refused.
 - **The task stands in the log and nowhere else**: in no column, no line of the service and no message. Each run has a key of its own, which the key service seals. Whoever has only the object store reads nothing.
 - **What breaks off is finished.** The same request sent again goes on with the run that it made. A create that nobody repeats is removed after an hour, and a removal is carried on every 10 minutes.
+
+### Follow a run
+
+The stream sends server-sent events. An `entry` has its number in the log as its id, so a browser that lost the connection goes on where it was. What it sends comes from the log alone, so a client that comes late gets everything.
+
+An event `gap` ends the stream: `{"type":"gap","after":12}`. Ask again with that number. It comes when the client took longer than 30 seconds for one event, when another worker took the run, when the service ends, and after 10 minutes, so that a client shows its token again. A slow client never holds up the run.
 
 ### The workers
 

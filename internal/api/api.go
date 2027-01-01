@@ -66,10 +66,13 @@ type Publisher interface {
 
 // Service is what the routes need.
 type Service struct {
-	Table    *runs.Table
-	Logs     *runs.Logs
-	Keys     *once.Keeper
-	Queue    Publisher
+	Table *runs.Table
+	Logs  *runs.Logs
+	Keys  *once.Keeper
+	Queue Publisher
+	Live  Listener
+	// Stopping is closed when the service is about to end, and with it each stream.
+	Stopping <-chan struct{}
 	Defaults func() Defaults
 	// Tools asks MCP servers for their tools.
 	Tools   func(ctx context.Context, servers map[string]string) ([]tool.Tool, error)
@@ -83,6 +86,9 @@ func (s *Service) Register(rt *authz.Router) {
 	rt.Handle("POST /sleipnir/v1/runs", s.create, may("create"), httpx.Idempotent())
 	rt.Handle("GET /sleipnir/v1/runs", s.list, may("read"))
 	rt.Handle("GET /sleipnir/v1/runs/{id}", s.get, may("read"))
+	rt.Handle("GET /sleipnir/v1/runs/{id}/events", s.events, may("read"))
+	rt.Handle("GET /sleipnir/v1/runs/{id}/events/follow", s.follow, may("read"))
+	rt.Handle("GET /sleipnir/v1/runs/{id}/blobs/{sha256}", s.blob, may("read"))
 	rt.Handle("DELETE /sleipnir/v1/runs/{id}", s.remove, may("delete"))
 }
 

@@ -462,3 +462,23 @@ func TestABlobThatWasChanged(t *testing.T) {
 		t.Errorf("put again it gave %q, %v", got, err)
 	}
 }
+
+// Whoever follows a log reads each entry once, and the old ones only at the start.
+func TestNews(t *testing.T) {
+	cfg := config(t, &memory{page: 2})
+	writer, run := begin(t, cfg)
+	reader, err := New(t.Context(), cfg, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for next, n := uint64(2), 0; n < 4; n++ {
+		for i := range n {
+			put(t, writer, next+uint64(i), &log.ModelStart{Call: int(next) + i})
+		}
+		news, err := reader.News(t.Context())
+		if err != nil || len(news) != n || n > 0 && news[0].Seq != next {
+			t.Errorf("%d news, not %d: %v", len(news), n, err)
+		}
+		next += uint64(n)
+	}
+}
