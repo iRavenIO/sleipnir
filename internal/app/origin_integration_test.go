@@ -367,7 +367,8 @@ func (k *killer) create(t *testing.T, w *world, key, origin string) bool {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	k.end = cancel
-	node := got(url.Parse(w.stack.Var("ODIN_SLEIPNIR_DB_URL")))(t)
+	one, _, _ := strings.Cut(w.stack.Var("ODIN_SLEIPNIR_DB_URL"), ",") // any node of the database takes a write
+	node := got(url.Parse(one))(t)
 	// The database behind the service, which counts the writes too.
 	between := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
