@@ -87,7 +87,16 @@ func (d *desk) take(line string) error {
 		if err := read(&m); err != nil {
 			return err
 		}
-		return d.message(m.Text)
+		return d.message(&log.User{Text: m.Text})
+	case "reset":
+		var m struct {
+			Type string `json:"type"`
+			Note string `json:"note"`
+		}
+		if err := read(&m); err != nil {
+			return err
+		}
+		return d.message(&log.Compact{Summary: m.Note, Reset: true})
 	case "answer":
 		var a struct {
 			Type   string      `json:"type"`
@@ -116,7 +125,7 @@ func (d *desk) take(line string) error {
 		}
 		return d.signal(log.SignalType(v.Type))
 	}
-	return errors.New("the type of an item is message, answer, host_answer, interrupt or stop")
+	return errors.New("the type of an item is message, reset, answer, host_answer, interrupt or stop")
 }
 
 const howToAnswer = "Answer yes, always (yes for the rest of this run) or no. Words behind the no go to the model."
@@ -130,7 +139,7 @@ func (d *desk) takeText(line string) error {
 	}
 	d.mu.Unlock()
 	if ask == nil {
-		return d.message(line)
+		return d.message(&log.User{Text: line})
 	}
 	answer := &log.Answer{Ask: ask.Ask, By: log.ByPerson}
 	word, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
@@ -158,10 +167,11 @@ func (d *desk) takeText(line string) error {
 	return nil
 }
 
-func (d *desk) message(text string) error {
+// message puts words of the person: a message, or the note of a reset.
+func (d *desk) message(body log.Body) error {
 	d.order.Lock()
 	defer d.order.Unlock()
-	if err := d.put(&log.User{Text: text}); err != nil {
+	if err := d.put(body); err != nil {
 		return err
 	}
 	d.mu.Lock()
@@ -239,7 +249,7 @@ func (d *desk) waits() (bool, error) {
 			return false, err
 		}
 		for _, it := range items {
-			if body, err := log.ParseItem(it); err == nil && body.Kind() == log.KindUser {
+			if body, err := log.ParseItem(it); err == nil && (body.Kind() == log.KindUser || body.Kind() == log.KindCompact) {
 				return true, nil
 			}
 		}

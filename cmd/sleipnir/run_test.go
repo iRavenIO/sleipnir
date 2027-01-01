@@ -427,6 +427,25 @@ func TestItemsThatAreRefused(t *testing.T) {
 	}
 }
 
+func TestAResetByTheParent(t *testing.T) {
+	p := newPlace(t, says("Done."))
+	p.hangs(true)
+	in, lines := io.Pipe()
+	go func() {
+		<-p.started
+		_, _ = io.WriteString(lines, `{"type":"interrupt"}`+"\n")
+		p.hangs(false)
+		_, _ = io.WriteString(lines, `{"type":"reset","note":"Only the tests."}`+"\n")
+	}()
+	v := p.runIn(streams{in: in}, exitDone, "done", "--task", "Go.", "--input", "json")
+	for _, e := range p.entries(v.Run) {
+		if c, ok := e.Body.(*log.Compact); ok && c.Reset && c.Summary == "Only the tests." {
+			return
+		}
+	}
+	t.Error("no reset in the log")
+}
+
 // When the input ends, nobody can answer any more, and the run does not wait for an hour.
 func TestTheInputEnds(t *testing.T) {
 	p := newPlace(t, writes("a"), says("Well."))

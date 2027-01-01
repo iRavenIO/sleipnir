@@ -109,6 +109,10 @@ func cuts(entries []log.Entry) int {
 				return n
 			}
 			n++
+		case *log.Compact:
+			if body.Reset {
+				return n
+			}
 		case *log.User:
 			return n
 		}
@@ -135,6 +139,10 @@ func same(entries []log.Entry) int {
 				return n
 			}
 			n++
+		case *log.Compact:
+			if body.Reset {
+				return n
+			}
 		case *log.User:
 			return n
 		}

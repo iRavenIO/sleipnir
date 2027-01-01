@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -191,6 +192,14 @@ func (r *Run) wait(ctx context.Context, ask *log.Ask, at time.Time) (*log.Answer
 				return answer, nil
 			}
 		}
+		switch waits, err := r.resetWaits(ctx); {
+		case err != nil:
+			return nil, err
+		case waits: // whoever begins anew does not want what was asked
+			answer := &log.Answer{Ask: ask.Ask, Verdict: log.VerdictNo, By: log.ByPerson}
+			_, err := r.append(ctx, answer)
+			return answer, err
+		}
 		left := until.Sub(r.cfg.Now())
 		if by != log.ByTimeout || left <= 0 {
 			answer := &log.Answer{Ask: ask.Ask, Verdict: log.VerdictNo, By: by}
@@ -225,6 +234,17 @@ func (r *Run) Leave() {
 }
 
 func (r *Run) hasPerson() bool { return r.person && !r.left.Load() }
+
+func (r *Run) resetWaits(ctx context.Context) (bool, error) {
+	items, err := r.cfg.Store.Items(ctx)
+	if err != nil {
+		return false, fmt.Errorf("loop: the inbox: %w", err)
+	}
+	return slices.ContainsFunc(items, func(it log.Item) bool {
+		body, err := log.ParseItem(it)
+		return err == nil && body.Kind() == log.KindCompact && !r.taken(it.ID)
+	}), nil
+}
 
 // asked gives the number of a question in its run, from 1.
 func (r *Run) asked(id string) int {

@@ -9,6 +9,7 @@ func TestItems(t *testing.T) {
 	for _, c := range []struct{ in, want Body }{
 		{&User{Text: "hello"}, &User{Item: testItem, Text: "hello"}},
 		{&Answer{Ask: testAsk, Verdict: VerdictYes, By: ByPerson}, &Answer{Ask: testAsk, Item: testItem, Verdict: VerdictYes, By: ByPerson}},
+		{&Compact{Summary: "s", Reset: true}, &Compact{Summary: "s", Reset: true, Item: testItem}},
 		{&Signal{Signal: SignalStop, Who: "p"}, &Signal{Item: testItem, Signal: SignalStop, Who: "p"}},
 	} {
 		data, err := MarshalItem(c.in)
@@ -21,6 +22,7 @@ func TestItems(t *testing.T) {
 		}
 	}
 	for _, b := range []Body{
+		&Compact{Summary: "s"}, &Compact{Reset: true}, &Compact{Reset: true, Summary: "s", From: 2, To: 3}, &Compact{Reset: true, Summary: "s", Item: testItem},
 		&End{}, &User{}, &User{Item: testItem, Text: "x"},
 		&Answer{Ask: testAsk, Verdict: VerdictNo, By: ByTimeout}, &Answer{Ask: testAsk, Verdict: VerdictNo, By: ByPerson, Ignored: true},
 	} {

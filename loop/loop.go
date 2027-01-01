@@ -284,5 +284,7 @@ func (r *Run) remember(e log.Entry) {
 		r.items[body.Item] = true
 	case *log.Signal:
 		r.items[body.Item] = true
+	case *log.Compact:
+		r.items[body.Item] = true
 	}
 }

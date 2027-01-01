@@ -207,7 +207,11 @@ func (b *builder) entry(entries []log.Entry, e log.Entry) error {
 				return errors.New("a compaction begins between a call and its result")
 			}
 			b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: b.kept(entries, c)})
-			b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: summaryText(c.Summary)})
+			text := summaryText(c.Summary)
+			if c.Reset {
+				text = resetHead + "\n" + c.Summary
+			}
+			b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: text})
 		}
 		if c.From <= e.Seq && e.Seq <= c.To {
 			return nil

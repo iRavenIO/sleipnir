@@ -57,6 +57,7 @@ func allKinds() []Body {
 		&Retry{Reason: "the model is gone", Fmt: 2, DropSigned: true, Pin: PinReleased},
 		&Withhold{Entries: []uint64{2, 9}},
 		&Compact{From: 2, To: 9, Summary: "s"},
+		&Compact{From: 2, To: 9, Summary: "s", Reset: true, Item: testItem},
 		&Resume{Program: "0.0.1", Open: []uint64{3}},
 		&Resume{Program: "0.0.1", Open: []uint64{}, OlderCopy: &OlderCopy{Log: 9, Keeper: 1 << 60, Accepted: true}},
 		&Resume{Program: "0.0.1", Open: []uint64{}, Slept: 61},
@@ -282,6 +283,7 @@ func TestWriterRefusesWhatTheReaderWould(t *testing.T) {
 		"a mark by a later entry":        &Mark{Entry: 2, Cause: "fetch"},
 		"an unknown pin":                 &Retry{Reason: "x", Pin: "lost"},
 		"nothing withheld":               &Withhold{},
+		"an item and no reset":           &Compact{From: 2, To: 2, Summary: "s", Item: testItem},
 		"a range that is none":           &Compact{From: 2, To: 1, Summary: "s"},
 		"an unknown result":              &End{Result: "fine", Cause: "c", Sentence: "s"},
 	} {

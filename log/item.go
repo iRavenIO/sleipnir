@@ -7,7 +7,8 @@ import (
 	"fmt"
 )
 
-// MarshalItem writes what waits for the holder of a run: a User, an Answer or a Signal. It has the form of an entry
+// MarshalItem writes what waits for the holder of a run: a User, an Answer, a Signal or a Compact
+// that is a reset. It has the form of an entry
 // without a number, {"kind":"user","body":{"text":"hello"}}. The body names no item, because the holder fills that in.
 func MarshalItem(b Body) ([]byte, error) {
 	if err := checkItemBody(b); err != nil {
@@ -46,6 +47,9 @@ func ParseItem(it Item) (Body, error) {
 		b.Item = it.ID
 	case *Signal:
 		b.Item = it.ID
+	case *Compact:
+		b.Item = it.ID
+		return b, checkItem(it.ID) // it has no range yet
 	}
 	if err := b.check(1); err != nil {
 		return nil, fmt.Errorf("item %.64q: %w", it.ID, err)
@@ -65,8 +69,13 @@ func checkItemBody(b Body) error {
 		}
 	case *Signal:
 		item = b.Item
+	case *Compact:
+		if !b.Reset || b.From != 0 || b.To != 0 || b.Item != "" {
+			return errors.New("of the compactions only a reset can wait, and it has no range and names no item")
+		}
+		return need("summary", b.Summary)
 	default:
-		return errors.New("only a message, an answer or a signal can wait")
+		return errors.New("only a message, an answer, a signal or a reset can wait")
 	}
 	if item != "" {
 		return errors.New("the body names an item")
