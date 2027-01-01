@@ -195,6 +195,7 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 | `GET /sleipnir/v1/runs/{id}/events/follow?after=` | The same as a stream, and then each new entry |
 | `POST /sleipnir/v1/runs/{id}/messages` | A message. It steers a run at work, and opens one that has ended |
 | `POST /sleipnir/v1/runs/{id}/interrupt`, `/stop` | Ends the step in flight; ends the run |
+| `PUT /sleipnir/v1/origins/{id}/close` | No create with this origin begins a run any more |
 | `GET /sleipnir/v1/runs/{id}/asks` | The questions that wait for an answer |
 | `POST /sleipnir/v1/runs/{id}/asks/{ask}/answer` | `yes`, `yes_for_this_run` or `no`. The first answer counts |
 | `GET /sleipnir/v1/runs/{id}/blobs/{sha256}` | A longer text that an entry names |
@@ -207,6 +208,8 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
   - The key reads how such a run stands and stops it. It reads no content: the events, the texts, the questions, a message and the delete are `403`.
   - Nobody is at the screen, so each question is answered "no" at once.
   - An owner or an administrator (`sleipnir.run.read_all`) lists such runs with `?owner_kind=client`, reads them, stops them and deletes them.
+  - It can name its `origin`, such as one firing of a schedule. **One origin gives one run**: a create that is sent again, from anywhere and with any body, gets the run that is there. `PUT /sleipnir/v1/origins/{id}/close` makes sure that no create begins one any more, and gives the run if there is one. `GET /sleipnir/v1/runs?origin=<id>` finds it.
+  - With `"marked": true` it begins as a run that has read a stranger's text. `tags` (`schedule`, `hook`) go with each call of a model.
   - In this version no worker asks a model for such a run: it waits with the cause `credential`.
 - **A policy is refused** with `policy_unsupported`, and never passed over. Every tool call of a run is a question to the person, until the service can take a policy.
 - **Limits only go down.** One above that of the service is refused.
@@ -283,6 +286,7 @@ An administrator then chooses a model in Odin's settings and gives the service i
 | `sleipnir.runs.key` | the key of the service at Heimdall, sealed: a key of the installation that belongs to a key client and has the scopes `heimdall.run.issue` and `run:huginn.call`, and `run:saga.ingest` for the spans | no run is made |
 | `sleipnir.work.max_runs` | how many runs one copy of the worker holds | 200 |
 | `sleipnir.tools.servers` | the MCP servers that a run may name, each with its address | a run has no tool but the built-in ones |
+| `sleipnir.origin.clients` | the programs that may name an origin: the id of the client of each key, with a short name for the program. Each name has origins of its own | no create may name an origin |
 | `sleipnir.limits.turns`, `.minutes`, `.model_calls` | the most that a run can have | 50, 30 and 300 |
 
 ## From the log to a request

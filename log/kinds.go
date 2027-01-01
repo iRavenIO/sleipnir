@@ -99,6 +99,21 @@ type Start struct {
 	Hidden []ToolRef `json:"hidden,omitzero"`
 	// Policies are the digests of the policy documents that the run was started with.
 	Policies []string `json:"policies"`
+	// Origin is why a program started the run, as that program says it.
+	Origin *Origin `json:"origin,omitzero"`
+	// Tags go with each call of a model, each as odin-tag-<name>.
+	Tags map[string]string `json:"tags,omitzero"`
+	// Marked says that the task itself comes from a stranger.
+	Marked bool `json:"marked,omitzero"`
+}
+
+// Origin is why a program started a run. Only its id is ever judged.
+type Origin struct {
+	ID          string `json:"id"`
+	Schedule    string `json:"schedule,omitzero"`
+	Version     int64  `json:"version,omitzero"`
+	ConfirmedBy string `json:"confirmed_by,omitzero"`
+	WhatSHA256  string `json:"what_sha256,omitzero"`
 }
 
 // Parent names the call that started this run as a subagent.

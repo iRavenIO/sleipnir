@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/errs"
 
 	"github.com/iRavenIO/sleipnir/internal/runs"
+	"github.com/iRavenIO/sleipnir/log"
 )
 
 const (
@@ -72,9 +74,19 @@ func (s *Service) find(r *http.Request, what string, clients bool) (runs.Run, er
 
 // ofClient is what a create for a client has to say, and one for a user may not.
 type ofClient struct {
-	Model   string `json:"model"`
-	Ceiling int64  `json:"ceiling_credits"`
+	Model   string            `json:"model"`
+	Ceiling int64             `json:"ceiling_credits"`
+	Origin  *log.Origin       `json:"origin"`
+	Present *bool             `json:"present"`
+	Marked  bool              `json:"marked"`
+	Tags    map[string]string `json:"tags"`
 }
+
+// tags are the names that a create may use, and tagged is what each may hold. It goes into a header.
+var (
+	tags   = []string{"schedule", "hook"}
+	tagged = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+)
 
 // wrong names the first field that does not fit. Nobody is at the screen of such a run, so nothing about it is left to a setting.
 func (o ofClient) wrong(client bool, instructions string, l limits) string {
@@ -84,8 +96,21 @@ func (o ofClient) wrong(client bool, instructions string, l limits) string {
 			return "model"
 		case o.Ceiling != 0:
 			return "ceiling_credits"
+		case o.Origin != nil:
+			return "origin"
+		case o.Present != nil:
+			return "present"
+		case o.Marked:
+			return "marked"
+		case o.Tags != nil:
+			return "tags"
 		}
 		return ""
+	}
+	for name, value := range o.Tags {
+		if !slices.Contains(tags, name) || !tagged.MatchString(value) {
+			return "tags"
+		}
 	}
 	switch {
 	case strings.TrimSpace(instructions) == "":
@@ -100,6 +125,10 @@ func (o ofClient) wrong(client bool, instructions string, l limits) string {
 		return "limits.model_calls"
 	case o.Ceiling < 1:
 		return "ceiling_credits"
+	case o.Origin != nil && max(len(o.Origin.Schedule), len(o.Origin.ConfirmedBy), len(o.Origin.WhatSHA256)) > maxField:
+		return "origin"
+	case o.Present != nil && *o.Present: // a key is nobody
+		return "present"
 	}
 	return ""
 }

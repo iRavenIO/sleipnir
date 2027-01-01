@@ -9,11 +9,11 @@ paths:
     post:
       operationId: createRun
       summary: Makes a run and hands it to a worker (sleipnir.run.create; every signed-in user; a key with sleipnir.run for its client).
-      description: "The task and the instructions go into the log of the run and nowhere else. Errors: 400 invalid_request, policy_unsupported; 403 forbidden for a key, which has no token of the user from which the run could get its credential, and for an application without the scope huginn.call; 409 idempotency_conflict; 502 tools_unavailable; 503 not_ready, credential_unavailable, store_unavailable, key_service_unavailable."
+      description: "The task and the instructions go into the log of the run and nowhere else. Errors: 400 invalid_request, policy_unsupported; 403 forbidden for a key, which has no token of the user from which the run could get its credential, and for an application without the scope huginn.call; 409 idempotency_conflict, and with an origin origin_closed, origin_too_old, origin_too_early and 403 origin_not_allowed; 502 tools_unavailable; 503 not_ready, credential_unavailable, store_unavailable, key_service_unavailable."
       parameters:
         - name: Idempotency-Key
           in: header
-          description: "The same key with the same body within 24 hours makes one run."
+          description: "The same key with the same body within 24 hours makes one run. A create with an origin takes none."
           schema: { type: string }
       requestBody:
         required: true
@@ -34,6 +34,26 @@ paths:
                   description: "Names of MCP servers out of the setting sleipnir.tools.servers."
                 model: { type: string, maxLength: 200, description: "For a run of a client, which has to name it. For a user's run the settings name the model." }
                 ceiling_credits: { type: integer, format: int64, minimum: 1, description: "The most that a run of a client may cost. Such a run has to have one, and a user's run may not." }
+                origin:
+                  type: object
+                  additionalProperties: false
+                  required: [id]
+                  description: "Why a program starts a run of a client. One origin gives one run: a create with an origin that has its run gets that run with 200, whatever else it asks for. The setting sleipnir.origin.clients has to name the client of the key."
+                  properties:
+                    id: { type: string, maxLength: 200, description: "An id with a prefix and a ULID, whose time is not older than eight days." }
+                    schedule: { type: string, maxLength: 200 }
+                    version: { type: integer, format: int64 }
+                    confirmed_by: { type: string, maxLength: 200 }
+                    what_sha256: { type: string, maxLength: 200 }
+                present: { type: boolean, const: false, description: "For a run of a client, which never has a person at the screen." }
+                marked: { type: boolean, description: "For a run of a client: its task comes from a stranger, so it begins as a run that has read a stranger's text." }
+                tags:
+                  type: object
+                  additionalProperties: false
+                  description: "For a run of a client. Each goes with every call of a model, as odin-tag-<name>."
+                  properties:
+                    schedule: { $ref: "#/components/schemas/Tag" }
+                    hook: { $ref: "#/components/schemas/Tag" }
                 limits:
                   type: object
                   additionalProperties: false
@@ -43,6 +63,11 @@ paths:
                     minutes: { type: integer, minimum: 1, description: "Of running time, for the whole run." }
                     model_calls: { type: integer, minimum: 1, description: "For the whole run." }
       responses:
+        "200":
+          description: the run that this origin has already
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
         "201":
           description: the run, which waits for a worker
           content:
@@ -56,6 +81,7 @@ paths:
         - { name: cursor, in: query, schema: { type: string }, description: "next_cursor of the page before" }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: owner_kind, in: query, schema: { type: string, enum: [user, client] }, description: "client gives a person with sleipnir.run.read_all the runs of all clients, and is 403 for another person." }
+        - { name: origin, in: query, schema: { type: string }, description: "For a key with sleipnir.run: gives the run of this origin of its program, or an empty list." }
       responses:
         "200":
           description: a page of runs
@@ -68,6 +94,32 @@ paths:
                 properties:
                   runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
                   next_cursor: { type: [string, "null"] }
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/origins/{id}/close:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    put:
+      operationId: closeOrigin
+      summary: Makes sure that no create with this origin begins a run any more (sleipnir.run of a client that sleipnir.origin.clients names).
+      description: "It can be sent again. A run that the origin has already goes on. Errors: 400 invalid_request; 403 origin_not_allowed; 409 origin_too_early."
+      responses:
+        "200":
+          description: the run that the origin has, or that it is closed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  closed: { type: boolean, const: true }
+                  run:
+                    type: object
+                    additionalProperties: false
+                    required: [id, state, cause]
+                    properties:
+                      id: { type: string }
+                      state: { type: string, enum: [queued, running, waiting, ended] }
+                      cause: { type: [string, "null"] }
         "default": { $ref: "#/components/responses/Error" }
   /sleipnir/v1/runs/{id}:
     parameters:
@@ -274,15 +326,17 @@ components:
         at: { type: string, format: date-time }
         kind: { type: string }
         body: { type: object }
+    Tag: { type: string, pattern: "^[A-Za-z0-9._:-]{1,128}$" }
     Run:
       type: object
       additionalProperties: false
-      required: [id, owner_kind, owner_id, ceiling_credits, state, cause, counts, created_at, updated_at, ended_at]
+      required: [id, owner_kind, owner_id, ceiling_credits, origin, state, cause, counts, created_at, updated_at, ended_at]
       properties:
         id: { type: string }
         owner_kind: { type: string, enum: [user, client] }
         owner_id: { type: string, description: "The user, or the client of the key that made the run." }
         ceiling_credits: { type: [integer, "null"], format: int64, description: "The most that a run of a client may cost; null for a user's run." }
+        origin: { type: [string, "null"], description: "The id of the origin that the run was made for." }
         state: { type: string, enum: [queued, running, waiting, ended] }
         cause: { type: [string, "null"], description: "Why the run ended or waits. A run that waits with the cause credential may call no model any more: a message of its user opens it again." }
         counts:

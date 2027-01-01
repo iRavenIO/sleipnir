@@ -39,6 +39,7 @@ const makeIn = time.Hour
 // Run is a row.
 type Run struct {
 	ID, Owner, OwnerKind, State, Cause string
+	Origin                             string // the id of its origin, or nothing
 	Turns, ModelCalls, ToolUses        int64
 	Ceiling                            int64 // in credits: what a run of a client may cost, and 0 for that of a user
 	CreatedAt, UpdatedAt               time.Time
@@ -54,6 +55,9 @@ type Table struct {
 
 func (t *Table) now() int64 { return t.Clock.Now().UnixMilli() }
 
+const insertRun = "INSERT INTO sleipnir_runs (id, owner_kind, owner_id, ceiling_credits, origin_id, phase, state, data_key, unsafe_seq, tenant_id, created_at, updated_at)" +
+	" VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)"
+
 // Make writes the row of a run of a user whose log does not exist yet. Nobody sees it before Open. The keeper of the log
 // (Last) knows the run from here on.
 func (t *Table) Make(ctx context.Context, id, user, sealedKey string) error {
@@ -67,9 +71,8 @@ func (t *Table) MakeForClient(ctx context.Context, id, client, sealedKey string,
 
 func (t *Table) make(ctx context.Context, id, kind, owner, sealedKey string, ceiling int64) error {
 	now := t.now()
-	insert := rq.Stmt{SQL: "INSERT INTO sleipnir_runs (id, owner_kind, owner_id, ceiling_credits, phase, state, data_key, unsafe_seq, tenant_id, created_at, updated_at)" +
-		" VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT(tenant_id, id) DO NOTHING",
-		Args: []any{id, kind, owner, ceiling, beingMade, Queued, sealedKey, t.Tenant, now, now}}
+	insert := rq.Stmt{SQL: insertRun + " ON CONFLICT(tenant_id, id) DO NOTHING",
+		Args: []any{id, kind, owner, ceiling, "", beingMade, Queued, sealedKey, t.Tenant, now, now}}
 	_, err := t.DB.Exec(ctx, append([]rq.Stmt{insert}, once.Made(ctx, id)...)...)
 	return err
 }
@@ -101,14 +104,14 @@ func (t *Table) Key(ctx context.Context, id, owner string) (sealed string, err e
 	return sealed, err
 }
 
-const columns = "id, owner_id, owner_kind, ceiling_credits, state, cause, turns, model_calls, tool_calls, created_at, updated_at, ended_at"
+const columns = "id, owner_id, owner_kind, ceiling_credits, origin_id, state, cause, turns, model_calls, tool_calls, created_at, updated_at, ended_at"
 
 func (t *Table) read(rows *rq.Rows) ([]Run, error) {
 	out := []Run{}
 	for rows.Next() {
 		var r Run
 		var created, updated, ended int64
-		if err := rows.Scan(&r.ID, &r.Owner, &r.OwnerKind, &r.Ceiling, &r.State, &r.Cause, &r.Turns, &r.ModelCalls, &r.ToolUses, &created, &updated, &ended); err != nil {
+		if err := rows.Scan(&r.ID, &r.Owner, &r.OwnerKind, &r.Ceiling, &r.Origin, &r.State, &r.Cause, &r.Turns, &r.ModelCalls, &r.ToolUses, &created, &updated, &ended); err != nil {
 			return nil, err
 		}
 		r.CreatedAt, r.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()
@@ -218,7 +221,7 @@ func (t *Table) BeginRemoval(ctx context.Context, id, owner string) error {
 
 // Removed deletes the row, once nothing else is left of the run.
 func (t *Table) Removed(ctx context.Context, id string) error {
-	_, err := t.DB.Exec(ctx, rq.Stmt{SQL: "DELETE FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND phase = ?",
+	_, err := t.DB.Exec(ctx, t.closeOf(id), rq.Stmt{SQL: "DELETE FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND phase = ?",
 		Args: []any{t.Tenant, id, beingRemoved}})
 	return err
 }
@@ -226,8 +229,14 @@ func (t *Table) Removed(ctx context.Context, id string) error {
 // Leftover gives runs that a removal or a create has left behind when it broke off, and makes sure that no create goes on
 // with one of them.
 func (t *Table) Leftover(ctx context.Context) ([]string, error) {
+	if err := t.forgetOrigins(ctx); err != nil {
+		return nil, err
+	}
 	old := t.now() - makeIn.Milliseconds()
-	if _, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET phase = ? WHERE tenant_id = ? AND phase = ? AND created_at < ?",
+	// The origin of a create that broke off is free again. No run came of it, and that create can no longer open its own.
+	free := rq.Stmt{SQL: "DELETE FROM sleipnir_origins WHERE tenant_id = ? AND state = ? AND run_id IN" +
+		" (SELECT id FROM sleipnir_runs WHERE tenant_id = ? AND phase = ? AND created_at < ?)", Args: []any{t.Tenant, originRun, t.Tenant, beingMade, old}}
+	if _, err := t.DB.Exec(ctx, free, rq.Stmt{SQL: "UPDATE sleipnir_runs SET phase = ? WHERE tenant_id = ? AND phase = ? AND created_at < ?",
 		Args: []any{beingRemoved, t.Tenant, beingMade, old}}); err != nil {
 		return nil, err
 	}

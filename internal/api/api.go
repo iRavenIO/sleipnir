@@ -42,6 +42,10 @@ func init() {
 		{"policy_unsupported", 400, "This version takes no policy. Every call of a tool is a question to the person."},
 		{"run_active", 409, "The run is at work. Stop it first."},
 		{"run_ended", 409, "The run has ended. A message opens it again."},
+		{"origin_closed", 409, "No run can begin for this origin any more."},
+		{"origin_too_old", 409, "This origin is older than eight days."},
+		{"origin_too_early", 409, "The time in the id of this origin is ahead of the clock."},
+		{"origin_not_allowed", 403, "No setting gives the client of this key a name for its origins."},
 		{"ask_answered", 409, "This question has an answer already, or its time is over."},
 		{"tools_unavailable", 502, "A server of tools that the run names does not answer, or its tools cannot be used."},
 		{"not_ready", 503, "An administrator has to choose a model for the service first, whose window is large enough, and give the service its key."},
@@ -57,6 +61,8 @@ type Defaults struct {
 	Window      int
 	// Servers are the addresses of the MCP servers that a run may name.
 	Servers map[string]string
+	// Products are the short names of the programs that may name an origin, by the clients of their keys.
+	Products map[string]string
 	// Limits are the most that a run can have.
 	Limits log.Limits
 }
@@ -108,6 +114,7 @@ func (s *Service) Register(rt *authz.Router) {
 	rt.Handle("POST /sleipnir/v1/runs/{id}/stop", s.signal(log.SignalStop), client("control"))
 	rt.Handle("GET /sleipnir/v1/runs/{id}/asks", s.asks, may("answer"))
 	rt.Handle("POST /sleipnir/v1/runs/{id}/asks/{ask}/answer", s.answer, may("answer"))
+	rt.Handle("PUT /sleipnir/v1/origins/{id}/close", s.closeOrigin, authz.Rule{Permission: ScopeClient})
 	rt.Handle("DELETE /sleipnir/v1/runs/{id}", s.remove, may("delete"))
 }
 
@@ -167,6 +174,21 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	if in.Policy != nil {
 		return errs.New("policy_unsupported")
 	}
+	var from runs.Origin
+	if in.Origin != nil && owner.client {
+		if from, err = s.origin(owner, in.Origin.ID); err != nil {
+			return err
+		}
+		if r.Header.Get("Idempotency-Key") != "" {
+			return httpx.Invalid("Idempotency-Key")
+		}
+		// Whatever the rest of the body says: this origin has its run.
+		if began, err := s.Table.Origin(ctx, from); err == nil && !began.Making {
+			return s.began(w, r, began)
+		} else if err != nil && !errs.Is(err, "not_found") {
+			return err
+		}
+	}
 	if strings.TrimSpace(in.Task) == "" || len(in.Task) > maxTask {
 		return httpx.Invalid("task")
 	}
@@ -192,21 +214,27 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 		}
 		servers[name] = address
 	}
+	c := loop.Create{Model: def.Model, Door: def.Door, Window: def.Window, Task: in.Task, Limits: lower, Person: !owner.client,
+		Origin: in.Origin, Tags: in.Tags, Marked: in.Marked}
+	// The window in the settings is that of their model.
+	if owner.client && in.Model != def.Model {
+		c.Model, c.Window = in.Model, 0
+	}
+	if in.Instructions != "" {
+		c.System = []string{in.Instructions}
+	}
+	if in.Origin != nil {
+		return s.createFor(w, r, owner, from, in.Ceiling, asked{c, servers})
+	}
 	id, sealedKey, err := s.row(ctx, owner, in.Ceiling)
 	if err != nil {
 		return err
 	}
-	c := loop.Create{Run: id, Model: def.Model, Door: def.Door, Window: def.Window, Task: in.Task, Limits: lower, Person: !owner.client}
-	if owner.client {
-		// The window in the settings is that of their model.
-		if in.Model != def.Model {
-			c.Model, c.Window = in.Model, 0
+	c.Run = id
+	if !owner.client {
+		if err := s.credential(r, id); err != nil {
+			return err
 		}
-	} else if err := s.credential(r, id); err != nil {
-		return err
-	}
-	if in.Instructions != "" {
-		c.System = []string{in.Instructions}
 	}
 	if err := s.begin(ctx, c, sealedKey, servers); err != nil {
 		return err
@@ -290,7 +318,11 @@ func show(r runs.Run) map[string]any {
 	if r.OwnerKind == runs.OwnerClient {
 		ceiling = r.Ceiling
 	}
-	return map[string]any{"id": r.ID, "owner_kind": r.OwnerKind, "owner_id": r.Owner, "ceiling_credits": ceiling, "state": r.State, "cause": cause,
+	var origin any
+	if r.Origin != "" {
+		origin = r.Origin
+	}
+	return map[string]any{"id": r.ID, "owner_kind": r.OwnerKind, "owner_id": r.Owner, "ceiling_credits": ceiling, "origin": origin, "state": r.State, "cause": cause,
 		"counts":     map[string]int64{"turns": r.Turns, "model_calls": r.ModelCalls, "tool_calls": r.ToolUses},
 		"created_at": at(r.CreatedAt), "updated_at": at(r.UpdatedAt), "ended_at": at(r.EndedAt)}
 }
@@ -299,6 +331,9 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) error {
 	owner, err := ownerOf(r, "read")
 	if err != nil {
 		return err
+	}
+	if r.URL.Query().Has("origin") {
+		return s.listOrigin(w, r, owner)
 	}
 	kind := r.URL.Query().Get("owner_kind")
 	switch {

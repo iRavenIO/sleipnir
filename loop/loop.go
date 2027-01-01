@@ -76,6 +76,12 @@ type Create struct {
 	Processes bool
 	Policies  []string
 	Parent    *log.Parent
+	// Origin is why a program started the run.
+	Origin *log.Origin
+	// Tags go with each call of a model.
+	Tags map[string]string
+	// Marked starts the run as one that has read a stranger's text.
+	Marked bool
 }
 
 // Run is a run that this process holds. It keeps the entries in memory and never reads the log again. Its methods must
@@ -200,7 +206,7 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	start := &log.Start{
 		Run: c.Run, Parent: c.Parent, Program: cfg.Program, Fmt: Fmt, Model: c.Model, Door: c.Door, Window: c.Window,
 		Limits: c.Limits, Person: c.Person, Processes: c.Processes, System2: []string{}, Tools: []log.ToolRef{},
-		Policies: append([]string{}, c.Policies...),
+		Policies: append([]string{}, c.Policies...), Origin: c.Origin, Tags: c.Tags, Marked: c.Marked,
 	}
 	text, err := SystemText(c.Door)
 	if err != nil {
@@ -256,6 +262,11 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	}
 	if cfg.Policy.Paths.AllStranger() {
 		if err := r.mark(ctx, 0, causeStranger); err != nil {
+			return nil, err
+		}
+	}
+	if c.Marked {
+		if err := r.mark(ctx, 0, causeTask); err != nil {
 			return nil, err
 		}
 	}
