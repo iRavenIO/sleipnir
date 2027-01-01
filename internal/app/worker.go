@@ -14,6 +14,7 @@ import (
 	"github.com/iRavenIO/sleipnir/door"
 	service "github.com/iRavenIO/sleipnir/internal/api"
 	"github.com/iRavenIO/sleipnir/internal/cred"
+	"github.com/iRavenIO/sleipnir/internal/trace"
 	"github.com/iRavenIO/sleipnir/internal/work"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/loop"
@@ -26,6 +27,7 @@ const maxTokens = 8192
 
 func (p *program) newWorker() *work.Worker {
 	logs := p.logs()
+	p.saga = &trace.Saga{Base: p.baseURL}
 	return &work.Worker{
 		Table: p.table(),
 		Open: func(ctx context.Context, id, sealedKey string) (log.Store, error) {
@@ -39,13 +41,17 @@ func (p *program) newWorker() *work.Worker {
 		Max:   func() int { return int(p.settings.Int(root.SettingMaxRuns)) },
 		Equip: p.equip, EndCredential: p.credentials().End,
 		Program: version.Release,
+		Trace: func(ctx context.Context, run string, spans *trace.Run) {
+			p.saga.Keep(ctx, spans, p.credentials().Pass(run).Token)
+		},
 	}
 }
 
 // equip gives a run what its log names: its model at Huginn and its MCP servers. Without a policy each call of a tool is a
 // question to the person.
-func (p *program) equip(ctx context.Context, _ string, start *log.Start, store log.Store) (loop.Config, error) {
+func (p *program) equip(ctx context.Context, _ string, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error) {
 	pass := p.credentials().Pass(start.Run)
+	pass.Now = spans.Now
 	doors := doorsAt(p.baseURL+"/huginn", pass)
 	model, err := doors(start.Door)
 	if err != nil {

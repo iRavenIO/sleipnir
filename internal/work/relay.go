@@ -9,6 +9,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/internal/live"
+	"github.com/iRavenIO/sleipnir/internal/trace"
 	"github.com/iRavenIO/sleipnir/log"
 )
 
@@ -22,6 +23,7 @@ type telling struct {
 	publish func(live.News)
 	seal    func([]byte) []byte
 	events  *outbox
+	spans   *trace.Run
 
 	mu     sync.Mutex
 	text   strings.Builder
@@ -31,8 +33,8 @@ type telling struct {
 }
 
 // relay makes a run tell its followers. Without seal it tells them no text.
-func (w *Worker) relay(ctx context.Context, id string, h *hold, store log.Store, seal func([]byte) []byte, events *outbox) *telling {
-	return &telling{Store: store, seal: seal, events: events, publish: func(n live.News) {
+func (w *Worker) relay(ctx context.Context, id string, h *hold, store log.Store, seal func([]byte) []byte, events *outbox, spans *trace.Run) *telling {
+	return &telling{Store: store, seal: seal, events: events, spans: spans, publish: func(n live.News) {
 		n.Holder = h.name
 		_ = w.Queue.PublishPlain(context.WithoutCancel(ctx), live.Subject(id), n)
 	}}
@@ -44,6 +46,7 @@ func (t *telling) Append(ctx context.Context, seq uint64, e log.Entry) (log.Entr
 		return kept, err
 	}
 	t.events.see(kept)
+	t.spans.See(kept)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch e.Body.(type) {

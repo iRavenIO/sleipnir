@@ -2,8 +2,6 @@ package cred
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"sync"
@@ -79,9 +77,11 @@ func (k *Keeper) End(ctx context.Context, run string) error { return k.Heimdall.
 type Pass struct {
 	k   *Keeper
 	run string
+	// Now gives the trace and the span to which a call of a model belongs. It may be nil.
+	Now func() (trace, span string)
 
-	mu  sync.Mutex
-	now Credential
+	mu   sync.Mutex
+	held Credential
 }
 
 // Pass gives the credential of a run. It is read at the first call.
@@ -91,30 +91,30 @@ func (k *Keeper) Pass(run string) *Pass { return &Pass{k: k, run: run} }
 func (p *Pass) Token(ctx context.Context) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if time.Until(p.now.Ends) > renewIn {
-		return p.now.Token, nil
+	if time.Until(p.held.Ends) > renewIn {
+		return p.held.Token, nil
 	}
 	// The user may have sent something since, and another worker may have renewed it.
 	sealed, ends, err := p.k.Table.Credential(ctx, p.run)
 	if err != nil {
 		return p.old(err)
 	}
-	if sealed != "" && ends.After(p.now.Ends) {
+	if sealed != "" && ends.After(p.held.Ends) {
 		token, err := p.k.Keys.Open(ctx, sealKey, sealed, p.k.place(p.run))
 		if err != nil {
 			return p.old(err)
 		}
-		p.now = Credential{Token: string(token), Ends: ends}
+		p.held = Credential{Token: string(token), Ends: ends}
 		clear(token)
 	}
-	left := time.Until(p.now.Ends)
+	left := time.Until(p.held.Ends)
 	switch {
 	case left > renewIn:
-		return p.now.Token, nil
+		return p.held.Token, nil
 	case left <= 0:
 		return "", ErrNone
 	}
-	c, err := p.k.Heimdall.For(ctx, p.run, p.now.Token)
+	c, err := p.k.Heimdall.For(ctx, p.run, p.held.Token)
 	var refused *Refused
 	if errors.As(err, &refused) {
 		logx.Event(ctx, "run.credential_not_renewed", logx.ID(p.run), logx.ErrorKind("refused"))
@@ -123,34 +123,33 @@ func (p *Pass) Token(ctx context.Context) (string, error) {
 	if err != nil {
 		return p.old(err)
 	}
-	p.now = c
+	p.held = c
 	if err := p.k.keep(ctx, p.run, c); err != nil {
 		// This worker can go on. Another one that takes the run finds the older credential.
 		logx.Event(ctx, "run.credential_not_kept", logx.ID(p.run), logx.ErrorKind("store"))
 	}
-	return p.now.Token, nil
+	return p.held.Token, nil
 }
 
 // old gives the token that the run has for as long as it is good, and then the error.
 func (p *Pass) old(err error) (string, error) {
-	if time.Until(p.now.Ends) > 0 {
-		return p.now.Token, nil
+	if time.Until(p.held.Ends) > 0 {
+		return p.held.Token, nil
 	}
 	return "", err
 }
 
-// header goes with each call of a model, and says where it belongs. The ids of the trace come from the run alone, so they
-// are the same in every worker.
-func header(run string) http.Header {
-	id := func(of string, length int) string {
-		sum := sha256.Sum256([]byte(of + "/" + run))
-		return hex.EncodeToString(sum[:length])
-	}
+// header goes with each call of a model, and says where it belongs.
+func (p *Pass) header() http.Header {
 	h := http.Header{}
-	h.Set("odin-tag-run", run)
-	h.Set("odin-trace-id", id("trace", 16))
-	h.Set("odin-parent-id", id("span", 8))
-	h.Set("odin-session-id", run)
+	h.Set("odin-tag-run", p.run)
+	h.Set("odin-session-id", p.run)
+	if p.Now != nil {
+		if trace, span := p.Now(); trace != "" {
+			h.Set("odin-trace-id", trace)
+			h.Set("odin-parent-id", span)
+		}
+	}
 	return h
 }
 
@@ -171,7 +170,7 @@ func (d *passed) Call(ctx context.Context, req *door.Request, opt door.Options, 
 	if all == nil {
 		all = http.Header{}
 	}
-	for name, values := range header(d.pass.run) {
+	for name, values := range d.pass.header() {
 		all[name] = values
 	}
 	opt.Header = all

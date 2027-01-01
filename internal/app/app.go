@@ -38,6 +38,7 @@ import (
 	root "github.com/iRavenIO/sleipnir"
 	service "github.com/iRavenIO/sleipnir/internal/api"
 	"github.com/iRavenIO/sleipnir/internal/runs"
+	"github.com/iRavenIO/sleipnir/internal/trace"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
@@ -140,6 +141,7 @@ type program struct {
 	settings *settings.Set
 	objects  *objects
 	keys     *once.Keeper
+	saga     *trace.Saga // where the worker sends the spans of its runs
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -368,6 +370,7 @@ func (p *program) serve(ctx context.Context) error {
 	}
 	if p.service == Work {
 		w := p.newWorker()
+		metrics.Gauge("sleipnir_spans_dropped_total", func() float64 { return float64(p.saga.Dropped.Load()) })
 		// Each run is given back when ctx ends, and not only after the drain.
 		work.Go(func() {
 			for !ready.Load() && ctx.Err() == nil {
@@ -379,6 +382,17 @@ func (p *program) serve(ctx context.Context) error {
 		s := p.newService(ctx.Done())
 		work.Go(func() { s.Keep(background) })
 		work.Go(func() { p.keys.Run(background) })
+		work.Go(func() {
+			for ctx.Err() == nil {
+				if err := p.queue.ConsumeEach(ctx, "EVENTS", service.Listening, []string{service.UserDeleted}, 2, s.RemoveUser); err != nil {
+					logx.Event(ctx, "user.events_not_heard", logx.ErrorKind("queue"))
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(checkEvery):
+				}
+			}
+		})
 		rt := p.router(s)
 		internal.Handle("/", metrics.Count(rt.Internal()))
 		if err := listen(p.httpAddr, metrics.Count(rt.Public())); err != nil {

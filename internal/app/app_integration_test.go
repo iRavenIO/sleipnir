@@ -40,6 +40,7 @@ import (
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/log/objstore"
+	"github.com/iRavenIO/sleipnir/tool/mcp/standin"
 )
 
 // marker stands in every text that only the log of a run may hold.
@@ -65,6 +66,8 @@ type world struct {
 	heimdall *heimdall
 	objects  *blob.Store
 	program  string
+	hands    *standin.Server // an MCP server, and its address
+	toolsAt  string
 	env      []string
 	base     string
 	out      *output
@@ -122,6 +125,7 @@ func newWorld(t *testing.T) *world {
 	w.issuer = testkit.NewIssuer(t, entries, clock.System{})
 	w.issuer.Base = w.heimdall.before(t, w.issuer.Base)
 	w.objects = w.open(t, w.issuer.Tenant)
+	w.hands, w.toolsAt = newHands(t)
 
 	entry := func(key string, v any) {
 		was, found, err := entries.Get(ctx, key)
@@ -169,7 +173,7 @@ func (w *world) values(t *testing.T) map[string]any {
 	t.Helper()
 	value := func(v any) map[string]any { return map[string]any{"value": v, "version": 1} }
 	out := map[string]any{objectStore + "path_style": value(true), "sleipnir.model.name": value("a-model"), "sleipnir.model.door": value("openai_chat"),
-		"sleipnir.tools.servers": value(map[string]string{"closed": "http://127.0.0.1:1/mcp"}), "sleipnir.limits.turns": value(20)}
+		"sleipnir.tools.servers": value(map[string]string{"closed": "http://127.0.0.1:1/mcp", "hands": w.toolsAt}), "sleipnir.limits.turns": value(20)}
 	for name, from := range map[string]string{"endpoint": "ENDPOINT", "region": "REGION", "bucket": "BUCKET", "access_key": "ACCESS_KEY"} {
 		out[objectStore+name] = value(w.stack.Var("DEV_OBJECT_STORE_" + from))
 	}
