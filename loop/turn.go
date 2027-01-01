@@ -118,6 +118,9 @@ func (r *Run) steps(ctx context.Context) error {
 		if r.Ended() != nil {
 			return nil
 		}
+		if err := r.markOutside(ctx); err != nil {
+			return err
+		}
 		if err := r.next(); err != nil {
 			return err
 		}
@@ -328,7 +331,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 			wg.Wait()
 		}
 		if start, ok := a.started[ref]; ok {
-			if ctx.Err() != nil || t.effect != start.effect || t.effect == log.EffectOnce || r.decide(b.Tool) == policy.Deny {
+			if ctx.Err() != nil || t.effect != start.effect || t.effect == log.EffectOnce || r.judgeCall(b.Tool, b.Args).Decision == policy.Deny {
 				if err := r.lose(ctx, start); err != nil {
 					return err
 				}
