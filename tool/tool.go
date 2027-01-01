@@ -40,6 +40,15 @@ type Call struct {
 	// of a call of the model: rules, a question, the log. An error says that the run has to stop: Run gives it back at once.
 	// After a crash Run is called again and must make the same calls in the same order; what is over comes from the log.
 	Inner func(ctx context.Context, tool string, args jsontext.Value) (Inner, error)
+	// Together makes several calls as Inner does, in their order. Those of the class read run side by side, and any other
+	// one runs alone.
+	Together func(ctx context.Context, calls []InnerCall) ([]Inner, error)
+}
+
+// InnerCall names a tool and its arguments.
+type InnerCall struct {
+	Tool string
+	Args jsontext.Value
 }
 
 // Inner is what an inner call came to. Its text goes to the outer tool and never to the model.
@@ -79,6 +88,9 @@ const (
 	SearchName = "tool_search"
 	CallName   = "tool_call"
 )
+
+// ScriptName is the tool that runs a program of the model. It is there only if agent.script allows it.
+const ScriptName = "script"
 
 // Plan says what a call will change. It stands in the log before the call begins, so after a crash the tool can tell
 // whether the call was done, and a person can undo it.

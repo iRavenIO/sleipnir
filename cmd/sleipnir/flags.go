@@ -357,6 +357,7 @@ func readPolicy(text []byte) (policy.Policy, error) {
 				Max            int `json:"max"`
 			} `json:"ask"`
 			Tainted policy.Decision `json:"tainted"`
+			Script  bool            `json:"script"`
 		} `json:"agent"`
 	}
 	if err := json.Unmarshal(text, &v, json.RejectUnknownMembers(true)); err != nil {
@@ -380,5 +381,6 @@ func readPolicy(text []byte) (policy.Policy, error) {
 		Limits:    policy.Limits(a.Limits),
 		Questions: policy.Questions(a.Ask),
 		Tainted:   a.Tainted,
+		Script:    a.Script,
 	}, nil
 }

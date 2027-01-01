@@ -31,7 +31,7 @@ const (
 const maxInnerArgs = 1 << 20
 
 // onlyOuter names kinds of tools that no other call can make, beside those of the class outer.
-var onlyOuter = []string{"script", "agent", "hand_in"}
+var onlyOuter = []string{tool.ScriptName, "agent", "hand_in"}
 
 var (
 	errOtherCall = errors.New("run again, it made another inner call than before")
@@ -54,7 +54,7 @@ type outerRun struct {
 	at  log.CallRef
 	seq uint64
 
-	mu   sync.Mutex // an outer call makes one inner call at a time
+	mu   sync.Mutex // an outer call makes one inner call, or one group of them, at a time
 	nth  int
 	over bool
 	stop error // why the run cannot go on
@@ -64,7 +64,7 @@ type outerRun struct {
 func (r *Run) runOuter(ctx context.Context, t knownTool, seq uint64, start *log.ToolStart, args string) error {
 	o := &outerRun{r: r, at: start.For, seq: seq}
 	how, result := runTool(ctx, t, tool.Call{
-		Name: fmt.Sprintf("%s/%d", r.id, seq), Args: jsontext.Value(args), Paths: r.cfg.Policy.Paths, Inner: o.call,
+		Name: fmt.Sprintf("%s/%d", r.id, seq), Args: jsontext.Value(args), Paths: r.cfg.Policy.Paths, Inner: o.call, Together: o.together,
 	})
 	o.mu.Lock()
 	o.over = true
@@ -105,83 +105,127 @@ func (r *Run) runOuter(ctx context.Context, t knownTool, seq uint64, start *log.
 
 // call makes the next inner call, or gives what the log holds of it.
 func (o *outerRun) call(ctx context.Context, name string, args jsontext.Value) (tool.Inner, error) {
+	got, err := o.together(ctx, []tool.InnerCall{{Tool: name, Args: args}})
+	if err != nil {
+		return tool.Inner{}, err
+	}
+	return got[0], nil
+}
+
+// together makes the next inner calls. Those of the class read run side by side.
+func (o *outerRun) together(ctx context.Context, calls []tool.InnerCall) ([]tool.Inner, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.over {
-		return tool.Inner{}, errOver
+		return nil, errOver
 	}
 	if o.stop != nil {
-		return tool.Inner{}, o.stop
+		return nil, o.stop
 	}
-	if o.nth++; o.nth > o.r.cfg.Policy.Limits.Inner() {
-		return tool.Inner{Outcome: log.OutcomeSkipped, Text: textTooManyInner}, nil
-	}
-	ref := log.CallRef{Answer: o.at.Answer, Block: o.at.Block, In: o.seq, Nth: o.nth}
-	got, err := o.r.runInner(ctx, ref, log.Block{Type: log.BlockToolCall, Tool: name, Args: string(args)})
+	got, err := o.run(ctx, calls)
 	if err == nil {
-		// The outer call reads the result now and can put it into its next call, so the mark cannot wait for its end.
+		// The outer call reads the results now and can put them into its next call, so the mark cannot wait for its end.
 		err = o.r.markOutside(ctx)
 	}
 	if err != nil {
 		o.stop = err
-		return tool.Inner{}, err
+		return nil, err
 	}
 	return got, nil
 }
 
-func (r *Run) runInner(ctx context.Context, ref log.CallRef, b log.Block) (tool.Inner, error) {
+func (o *outerRun) run(ctx context.Context, calls []tool.InnerCall) ([]tool.Inner, error) {
+	r, out, refs := o.r, make([]tool.Inner, len(calls)), make([]log.CallRef, len(calls))
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, maxSideBySide)
+	for i, c := range calls {
+		if o.nth++; o.nth > r.cfg.Policy.Limits.Inner() {
+			out[i] = tool.Inner{Outcome: log.OutcomeSkipped, Text: textTooManyInner}
+			continue
+		}
+		refs[i] = log.CallRef{Answer: o.at.Answer, Block: o.at.Block, In: o.seq, Nth: o.nth}
+		b := log.Block{Type: log.BlockToolCall, Tool: c.Tool, Args: string(c.Args)}
+		t := r.tools[b.Tool]
+		if t.effect == log.EffectRead {
+			slots <- struct{}{}
+		} else {
+			wg.Wait()
+		}
+		seq, start, err := r.beginInner(ctx, &wg, refs[i], b)
+		switch {
+		case err != nil:
+			return nil, err
+		case start != nil:
+			r.launch(ctx, &wg, slots, t, seq, start, b.Args)
+		case t.effect == log.EffectRead:
+			<-slots
+		}
+	}
+	wg.Wait()
+	if err := r.failure(); err != nil {
+		return nil, err
+	}
+	for i, ref := range refs {
+		if ref.In == 0 {
+			continue
+		}
+		_, _, end := r.innerState(ref)
+		if end == nil {
+			return nil, errors.New("loop: an inner call has no end")
+		}
+		var err error
+		if out[i], err = r.innerResult(ctx, end); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// beginInner brings an inner call to the point where it runs. start is nil if it is over. others are the calls in flight.
+func (r *Run) beginInner(ctx context.Context, others *sync.WaitGroup, ref log.CallRef, b log.Block) (seq uint64, start *log.ToolStart, err error) {
 	seq, start, end := r.innerState(ref)
 	if start != nil && (start.Tool != b.Tool || start.Args != b.Args) {
-		return tool.Inner{}, errOtherCall
+		return 0, nil, errOtherCall
 	}
 	// A yes holds for the call that the person saw.
 	if ask, _, _ := r.question(ref); ask != nil && !isAskFor(ask, b) {
-		return tool.Inner{}, errOtherCall
+		return 0, nil, errOtherCall
 	}
 	if end != nil {
-		return r.innerResult(ctx, end)
+		return 0, nil, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return tool.Inner{}, err
+		return 0, nil, err
 	}
 	t, known := r.tools[b.Tool]
-	if start == nil {
-		if text := r.noInner(b, t, known); text != "" {
-			return r.closeInner(ctx, &log.ToolEnd{For: &ref, Outcome: log.OutcomeSkipped}, text)
+	if start != nil {
+		if !known || !r.mayGoOn(t, start.Effect, b) {
+			return 0, nil, r.settle(ctx, t, startedCall{seq, start.Effect, start}, b.Args)
 		}
-		_, denied := r.prepare(ctx, t, b.Args)
-		if denied == "" {
-			var err error
-			if denied, err = r.permit(ctx, &sync.WaitGroup{}, ref, b); err != nil {
-				return tool.Inner{}, err
-			}
+		return seq, start, nil
+	}
+	if text := r.noInner(b, t, known); text != "" {
+		return 0, nil, r.closeInner(ctx, &log.ToolEnd{For: &ref, Outcome: log.OutcomeSkipped}, text)
+	}
+	_, denied := r.prepare(ctx, t, b.Args)
+	if denied == "" {
+		if denied, err = r.permit(ctx, others, ref, b); err != nil {
+			return 0, nil, err
 		}
-		if denied != "" {
-			return r.closeInner(ctx, &log.ToolEnd{For: &ref, Outcome: log.OutcomeDenied}, denied)
-		}
+	}
+	if denied == "" {
 		if err := r.mayCall(); err != nil {
-			return tool.Inner{}, err
+			return 0, nil, err
 		}
-		var err error
 		if seq, start, denied, err = r.begin(ctx, t, ref, b); err != nil {
-			return tool.Inner{}, err
+			return 0, nil, err
 		}
-		if denied != "" {
-			return r.closeInner(ctx, &log.ToolEnd{For: &ref, Outcome: log.OutcomeDenied}, denied)
-		}
-	} else if !known || !r.mayGoOn(t, start.Effect, b) {
-		if err := r.settle(ctx, t, startedCall{seq, start.Effect, start}, b.Args); err != nil {
-			return tool.Inner{}, err
-		}
-		_, _, end = r.innerState(ref)
-		return r.innerResult(ctx, end)
 	}
-	r.runCall(ctx, t, seq, start, b.Args)
-	if err := r.failure(); err != nil {
-		return tool.Inner{}, err
+	if denied != "" {
+		return 0, nil, r.closeInner(ctx, &log.ToolEnd{For: &ref, Outcome: log.OutcomeDenied}, denied)
 	}
-	_, _, end = r.innerState(ref)
-	return r.innerResult(ctx, end)
+	return seq, start, nil
 }
 
 // isAskFor says whether a question was asked for this very call.
@@ -211,14 +255,12 @@ func (r *Run) noInner(b log.Block, t knownTool, known bool) string {
 	return ""
 }
 
-func (r *Run) closeInner(ctx context.Context, end *log.ToolEnd, text string) (tool.Inner, error) {
+func (r *Run) closeInner(ctx context.Context, end *log.ToolEnd, text string) error {
 	if err := r.setText(ctx, end, text); err != nil {
-		return tool.Inner{}, err
+		return err
 	}
-	if _, err := r.append(ctx, end); err != nil {
-		return tool.Inner{}, err
-	}
-	return r.innerResult(ctx, end)
+	_, err := r.append(ctx, end)
+	return err
 }
 
 // innerState gives what the log holds of an inner call.
@@ -253,27 +295,31 @@ func (r *Run) innerResult(ctx context.Context, end *log.ToolEnd) (tool.Inner, er
 
 // closeOuter closes what is open inside an outer call, and none of it runs. text is for a call that never began.
 func (r *Run) closeOuter(ctx context.Context, outer uint64, text string) error {
-	var last log.CallRef
+	var refs []log.CallRef
 	for _, e := range r.Entries() {
 		switch body := e.Body.(type) {
 		case *log.Ask:
 			if body.For.In == outer {
-				last = body.For
+				refs = append(refs, body.For)
 			}
 		case *log.ToolStart:
 			if body.For.In == outer {
-				last = body.For
+				refs = append(refs, body.For)
 			}
 		}
 	}
-	if last.In == 0 {
-		return nil
+	for _, ref := range slices.Compact(refs) {
+		var err error
+		switch seq, start, end := r.innerState(ref); {
+		case end != nil:
+		case start != nil:
+			err = r.lose(ctx, startedCall{seq, start.Effect, start})
+		default:
+			err = r.skip(ctx, ref, text)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	switch seq, start, end := r.innerState(last); {
-	case end != nil:
-		return nil
-	case start != nil:
-		return r.lose(ctx, startedCall{seq, start.Effect, start})
-	}
-	return r.skip(ctx, last, text)
+	return nil
 }

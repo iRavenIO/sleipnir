@@ -21,6 +21,7 @@ type Policy struct {
 	Model     Model
 	Limits    Limits
 	Questions Questions
+	Script    bool     // agent.script: whether the model may run a program that calls the tools. false is the stricter value
 	Tainted   Decision // agent.tainted: what becomes of outward calls once text from outside has entered the run. Empty is Ask
 }
 

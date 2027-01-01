@@ -22,12 +22,14 @@ import (
 
 	"github.com/iRavenIO/sleipnir/door/standin"
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/tool/script"
 )
 
 // With this variable the test program is the command, so a test can start it as a child.
 const asCommand = "SLEIPNIR_TEST_AS_COMMAND"
 
 func TestMain(m *testing.M) {
+	script.Child()
 	if os.Getenv(asCommand) != "" {
 		main()
 	}

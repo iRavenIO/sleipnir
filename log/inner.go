@@ -11,9 +11,21 @@ import (
 type outerCall struct {
 	seq   uint64
 	at    CallRef
-	nth   int    // the last inner call
-	asked bool   // the last inner call has a question and has not begun
-	runs  uint64 // the start of the last inner call while it is open
+	nth   int      // the last inner call
+	asked bool     // the last inner call has a question and has not begun
+	runs  []uint64 // the starts of the inner calls that are open. Only calls of the class read are open side by side
+	reads bool     // those that are open are of the class read
+}
+
+// mayJoin says whether an entry of a new inner call may come while others are open.
+func (o *outerCall) mayJoin(b Body) bool {
+	switch body := b.(type) {
+	case *ToolStart:
+		return o.reads && body.Effect == EffectRead
+	case *ToolEnd: // one that was never begun
+		return o.reads
+	}
+	return false // whoever asks holds nothing
 }
 
 // follow checks the place of a call inside another one. The outer calls are never changed but copied, because a chain is
@@ -46,17 +58,17 @@ func (c *Chain) follow(e Entry) error {
 	switch {
 	case o.at.Answer != ref.Answer || o.at.Block != ref.Block:
 		return errors.New("an inner call names another place than its outer call")
-	case o.runs != 0:
+	case len(o.runs) > 0 && !o.mayJoin(e.Body):
 		return errors.New("an inner call begins before the one before it is over")
 	case o.asked && ref.Nth != o.nth, !o.asked && ref.Nth != o.nth+1:
 		return fmt.Errorf("inner call %d follows %d", ref.Nth, o.nth)
 	}
 	o.nth = ref.Nth
-	switch e.Body.(type) {
+	switch body := e.Body.(type) {
 	case *Ask:
 		o.asked = true
 	case *ToolStart:
-		o.asked, o.runs = false, e.Seq
+		o.asked, o.runs, o.reads = false, append(slices.Clone(o.runs), e.Seq), body.Effect == EffectRead
 	case *ToolEnd:
 		o.asked = false
 	}
@@ -67,16 +79,17 @@ func (c *Chain) follow(e Entry) error {
 // endInner takes the end of a call that was started. It may be an outer one, an inner one or neither.
 func (c *Chain) endInner(start uint64) error {
 	for i, o := range c.outer.open() {
-		switch start {
-		case o.seq:
-			if o.runs != 0 || o.asked {
+		at := slices.Index(o.runs, start)
+		switch {
+		case start == o.seq:
+			if len(o.runs) > 0 || o.asked {
 				return errors.New("an outer call ends before its inner call")
 			}
 			c.outer = &outerCalls{slices.Delete(slices.Clone(c.outer.list), i, i+1)}
 			return nil
-		case o.runs:
+		case at >= 0:
 			calls := slices.Clone(c.outer.list)
-			calls[i].runs = 0
+			calls[i].runs = slices.Delete(slices.Clone(o.runs), at, at+1)
 			c.outer = &outerCalls{calls}
 			return nil
 		}
