@@ -7,6 +7,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"syscall"
+
+	"golang.org/x/term"
 )
 
 // version is set when a release is built.
@@ -14,28 +17,52 @@ var version = "dev"
 
 const usage = `sleipnir works with the runs of an agent on this computer.
 
+  sleipnir run --task <text> --root <folder>   starts a run, or goes on with one
   sleipnir undo --root <folder> --log <file>   puts back the files that a run has written
   sleipnir version                             says which version this is
+
+sleipnir run --help names all flags.
 
 Licensed under the Apache License 2.0.
 `
 
+// streams are what a command reads and writes.
+type streams struct {
+	in         io.Reader
+	out, errs  io.Writer
+	isTerminal bool             // whether a person sits at the input
+	signals    <-chan os.Signal // interrupt and terminate
+}
+
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := command(ctx, os.Args[1:], os.Stdout, os.Stderr)
-	stop()
-	os.Exit(code)
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	os.Exit(command(context.Background(), os.Args[1:], streams{
+		in: os.Stdin, out: os.Stdout, errs: os.Stderr, isTerminal: term.IsTerminal(int(os.Stdin.Fd())), signals: signals,
+	}))
 }
 
 // command runs one command and gives its exit code: 0 if all went well, 1 if something was not done, 2 if the command
-// itself is wrong.
-func command(ctx context.Context, args []string, out, errs io.Writer) int {
+// itself is wrong. The command run has more of them.
+func command(ctx context.Context, args []string, std streams) int {
+	out, errs := std.out, std.errs
 	if len(args) == 0 {
 		_, _ = io.WriteString(errs, usage)
 		return 2
 	}
 	switch args[0] {
+	case "run":
+		return run(ctx, args[1:], std)
 	case "undo":
+		ctx, stop := context.WithCancel(ctx)
+		defer stop()
+		go func() {
+			select {
+			case <-std.signals:
+				stop()
+			case <-ctx.Done():
+			}
+		}()
 		return undo(ctx, args[1:], out, errs)
 	case "version":
 		_, _ = fmt.Fprintf(out, "sleipnir %s, Apache License 2.0\n", version)

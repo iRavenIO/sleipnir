@@ -93,7 +93,7 @@ func (c *Chain) Line(e Entry) ([]byte, Entry, error) {
 		return nil, Entry{}, errors.New("this entry has no body or no time")
 	}
 	e.Seq, e.Prev = c.Next(), c.prev
-	data, err := format(e)
+	data, err := MarshalEntry(e)
 	if err != nil {
 		return nil, Entry{}, err
 	}
@@ -102,7 +102,8 @@ func (c *Chain) Line(e Entry) ([]byte, Entry, error) {
 	return data, read, err
 }
 
-func format(e Entry) ([]byte, error) {
+// MarshalEntry writes an entry as its line in the log, without the newline.
+func MarshalEntry(e Entry) ([]byte, error) {
 	body, err := json.Marshal(e.Body)
 	if err != nil {
 		return nil, err
@@ -142,7 +143,7 @@ func parse(data []byte) (Entry, error) {
 		return Entry{}, errors.New("at is not a time in UTC with milliseconds")
 	}
 	e := Entry{Seq: l.Seq, Prev: l.Prev, At: at, Body: body}
-	again, err := format(e)
+	again, err := MarshalEntry(e)
 	if err != nil {
 		return Entry{}, err
 	}

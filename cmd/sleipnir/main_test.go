@@ -13,10 +13,10 @@ import (
 	"github.com/iRavenIO/sleipnir/log"
 )
 
-func run(t *testing.T, args ...string) (code int, out, errs string) {
+func runs(t *testing.T, args ...string) (code int, out, errs string) {
 	t.Helper()
 	var o, e bytes.Buffer
-	code = command(t.Context(), args, &o, &e)
+	code = command(t.Context(), args, streams{out: &o, errs: &e})
 	return code, o.String(), e.String()
 }
 
@@ -29,7 +29,7 @@ func TestCommands(t *testing.T) {
 		{nil, 2, "sleipnir undo"}, {[]string{"fly"}, 2, `no command "fly"`}, {[]string{"help"}, 0, "Apache License 2.0"}, {[]string{"version"}, 0, "sleipnir dev, Apache License 2.0"},
 		{[]string{"undo"}, 2, "--root"}, {[]string{"undo", "--root", ".", "--log", "x.txt"}, 2, "--log"}, {[]string{"undo", "--root", ".", "--log", "none.jsonl"}, 1, "sleipnir undo:"}, {[]string{"undo", "--flag"}, 2, "flag"},
 	} {
-		if code, out, errs := run(t, c.args...); code != c.code || !strings.Contains(out+errs, c.want) {
+		if code, out, errs := runs(t, c.args...); code != c.code || !strings.Contains(out+errs, c.want) {
 			t.Errorf("%v: %d, %s%s", c.args, code, out, errs)
 		}
 	}
@@ -69,7 +69,7 @@ func TestUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	undo := []string{"undo", "--root", dir, "--log", filepath.Join(logs, id+".jsonl")}
-	if code, out, errs := run(t, undo...); code != 0 || out != "put back: \"f\"\n" {
+	if code, out, errs := runs(t, undo...); code != 0 || out != "put back: \"f\"\n" {
 		t.Errorf("%d, %q, %q", code, out, errs)
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "f")); err != nil || string(data) != "old" {
@@ -78,7 +78,7 @@ func TestUndo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errs := run(t, undo...); code != 1 || !strings.Contains(errs, `left as it is: "f"`) {
+	if code, _, errs := runs(t, undo...); code != 1 || !strings.Contains(errs, `left as it is: "f"`) {
 		t.Errorf("%d, %q", code, errs)
 	}
 }

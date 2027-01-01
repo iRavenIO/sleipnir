@@ -54,9 +54,6 @@ func (c *Chain) follow(e Entry) error {
 	o.nth = ref.Nth
 	switch e.Body.(type) {
 	case *Ask:
-		if o.asked {
-			return errors.New("an inner call has two questions")
-		}
 		o.asked = true
 	case *ToolStart:
 		o.asked, o.runs = false, e.Seq

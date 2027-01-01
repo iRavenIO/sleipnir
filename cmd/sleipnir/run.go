@@ -1,0 +1,396 @@
+package main
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/loop"
+	"github.com/iRavenIO/sleipnir/tool/files"
+)
+
+// The exit codes of run.
+const (
+	exitDone    = 0
+	exitFailed  = 1
+	exitWrong   = 2 // the command is wrong, and nothing began
+	exitLimit   = 3
+	exitStopped = 4 // a person stopped the run
+)
+
+// causeUnfinished stands in the last line when the program stops and the run does not.
+const causeUnfinished = "unfinished"
+
+// wrong is a mistake in the command. Nothing has changed.
+type wrong struct{ error }
+
+// run starts one run or goes on with one, and comes back when it has ended.
+func run(ctx context.Context, args []string, std streams) int {
+	s, err := readFlags(args, std.errs)
+	if errors.Is(err, flag.ErrHelp) {
+		return exitDone
+	}
+	if err != nil {
+		err = wrong{err}
+	}
+	var code int
+	if err == nil {
+		code, err = s.live(ctx, std)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(std.errs, "sleipnir run: %s\n", plain(err.Error()))
+		if errors.As(err, &wrong{}) {
+			return exitWrong
+		}
+		return exitFailed
+	}
+	return code
+}
+
+func (s *settings) live(ctx context.Context, std streams) (int, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	root, err := files.Open(s.root, s.read)
+	if err != nil {
+		return 0, wrong{err}
+	}
+	defer func() { _ = root.Close() }()
+	store, old, err := s.openLog(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = store.Close() }()
+	keeper := &stateFile{path: s.state}
+	defer func() { _ = keeper.Close() }()
+	model, err := s.newDoor()
+	if err != nil {
+		return 0, wrong{err}
+	}
+
+	out := &show{out: std.out, errs: std.errs, events: s.events, asks: s.json, human: std.isTerminal && !s.json}
+	hasPerson := s.json || std.isTerminal
+	d := &desk{ctx: ctx, show: out, json: s.json, open: hasPerson, changed: make(chan struct{}, 1)}
+	shown := &shownStore{Store: store, show: out}
+	d.store = shown
+	cfg := loop.Config{
+		Store: shown, Keeper: keeper, Door: model, Tools: root.Tools(), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
+		Asker: func(ask log.Ask, until time.Time) {
+			d.ask(ask, until)
+			out.ask(ask, until)
+		},
+		Report: out.report,
+	}
+	var r *loop.Run
+	if len(old) == 0 {
+		r, err = loop.Start(ctx, cfg, loop.Create{
+			Run: s.run, Model: s.model, Door: s.door, System: s.system, Task: s.task, Limits: s.limits, Window: s.window,
+			Person: hasPerson, Policies: s.policies,
+		})
+	} else {
+		// A person wrote the message, also when nobody is there to answer a question.
+		opt := loop.ResumeOptions{Anew: &loop.Anew{Limits: s.limits, Person: hasPerson || s.message != ""}}
+		if s.restored {
+			opt.RestoredBefore = time.Now()
+		}
+		r, err = loop.Resume(ctx, cfg, opt)
+	}
+	if err != nil {
+		return 0, err
+	}
+	d.look, d.leave = r.Look, r.Leave
+
+	if end := r.Ended(); end != nil && end.Cause == loop.CauseOlderCopy && !endedSo(old) {
+		// Whoever wrote the message did not know that this is an older copy. So it is not taken for a yes to it.
+		return out.result(s.run, r.Entries(), end, nil), nil
+	}
+	if s.message != "" {
+		if err := d.put(&log.User{Text: s.message}); err != nil {
+			return 0, err
+		}
+	}
+	if hasPerson {
+		go d.read(std.in)
+	} else {
+		r.Leave()
+	}
+	go func() {
+		for {
+			select {
+			case sig := <-std.signals:
+				if sig == syscall.SIGTERM { // the place stops the program, and the run can go on elsewhere
+					cancel()
+					return
+				}
+				d.press()
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	for {
+		before := len(r.Entries())
+		end, err := r.Go(ctx)
+		if err == nil && (len(r.Entries()) > before || hasPerson) {
+			var again bool
+			if again, err = d.waits(); again {
+				continue
+			}
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(std.errs, "sleipnir run: %s\n", plain(err.Error()))
+		}
+		return out.result(s.run, r.Entries(), end, err), nil
+	}
+}
+
+// openLog opens the log of the run, or makes an empty one. What the log says about the run must fit the flags.
+func (s *settings) openLog(ctx context.Context) (*log.FileStore, []log.Entry, error) {
+	if s.run == "" {
+		s.run = log.NewRunID()
+	}
+	store, err := log.OpenFile(ctx, s.logs, s.run)
+	if errors.Is(err, fs.ErrNotExist) {
+		if s.task == "" {
+			return nil, nil, wrong{fmt.Errorf("there is no run %s in %s", s.run, s.logs)}
+		}
+		if err := os.MkdirAll(s.logs, 0o700); err != nil {
+			return nil, nil, err
+		}
+		store, err = log.CreateFile(ctx, s.logs, s.run)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := store.Read(ctx, 1)
+	if err == nil {
+		err = s.fits(entries)
+	}
+	if err != nil {
+		_ = store.Close()
+		return nil, nil, err
+	}
+	return store, entries, nil
+}
+
+func (s *settings) fits(entries []log.Entry) error {
+	if len(entries) == 0 {
+		if strings.TrimSpace(s.task) == "" {
+			return wrong{errors.New("this run has not begun, so it needs a task")}
+		}
+		return nil
+	}
+	start, ok := entries[0].Body.(*log.Start)
+	if !ok {
+		return loop.ErrLog
+	}
+	if start.Model != s.model || start.Door != s.door {
+		return wrong{fmt.Errorf("this run has the model %q at the door %s. It keeps them", start.Model, start.Door)}
+	}
+	for _, e := range entries {
+		if first, ok := e.Body.(*log.User); ok {
+			if s.task != "" && s.task != first.Text {
+				return wrong{errors.New("this run has another task. To tell it something, use --message")}
+			}
+			break
+		}
+	}
+	if _, err := os.Stat(s.state); errors.Is(err, fs.ErrNotExist) && !s.restored {
+		return wrong{fmt.Errorf("there is no file %s, so nobody can say whether this log is an older copy. If it is one, or the file is lost, add --restored", filepath.Clean(s.state))}
+	}
+	return nil
+}
+
+func endedSo(entries []log.Entry) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	end, ok := entries[len(entries)-1].Body.(*log.End)
+	return ok && end.Cause == loop.CauseOlderCopy
+}
+
+// shownStore shows each entry once it stands in the log.
+type shownStore struct {
+	log.Store
+	show *show
+}
+
+func (s *shownStore) Append(ctx context.Context, expectSeq uint64, e log.Entry) (log.Entry, error) {
+	e, err := s.Store.Append(ctx, expectSeq, e)
+	if err == nil {
+		s.show.entry(e)
+	}
+	return e, err
+}
+
+// show writes what the command tells. docs/events.md describes the lines.
+type show struct {
+	mu        sync.Mutex
+	out, errs io.Writer
+	events    bool // each entry is a line of the output
+	asks      bool // so is each question
+	human     bool // a person reads along at a terminal
+}
+
+func (s *show) line(v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		s.say("an event was not written: " + err.Error())
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.out.Write(append(data, '\n'))
+}
+
+func (s *show) say(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = fmt.Fprintln(s.errs, plain(text))
+}
+
+func (s *show) report(text string) { s.say("sleipnir run: " + text) }
+
+func (s *show) refused(err error) {
+	if s.asks {
+		s.line(struct {
+			Type  string `json:"type"`
+			Error string `json:"error"`
+		}{"refused", strings.ToValidUTF8(err.Error(), "\ufffd")})
+		return
+	}
+	s.say(err.Error())
+}
+
+func (s *show) entry(e log.Entry) {
+	if s.events {
+		data, err := log.MarshalEntry(e)
+		if err != nil {
+			s.report("an entry was not shown: " + err.Error())
+			return
+		}
+		s.line(struct {
+			Type  string         `json:"type"`
+			Entry jsontext.Value `json:"entry"`
+		}{"entry", data})
+		return
+	}
+	if !s.human {
+		return
+	}
+	switch body := e.Body.(type) {
+	case *log.Assistant:
+		if text := textOf(body); text != "" {
+			s.say(text)
+		}
+	case *log.ToolStart:
+		s.say("[" + body.Tool + "]")
+	}
+}
+
+func (s *show) ask(a log.Ask, until time.Time) {
+	if s.events || s.asks {
+		s.line(struct {
+			Type    string `json:"type"`
+			Ask     string `json:"ask"`
+			Tool    string `json:"tool"`
+			Touches string `json:"touches"`
+			Args    string `json:"args,omitzero"`
+			Until   string `json:"until"`
+		}{"ask", a.Ask, a.Tool, a.Touches, a.Args, until.UTC().Format(time.RFC3339)})
+	}
+	if s.human {
+		text := "\nThe run asks: " + a.Touches
+		if a.Args != "" {
+			text += "\n  " + a.Tool + " " + a.Args + "\n" + howToAnswer
+		}
+		s.say(text)
+	}
+}
+
+type denial struct {
+	Entry uint64 `json:"entry"`
+	Tool  string `json:"tool"`
+	Args  string `json:"args"`
+}
+
+// result writes the last line and gives the exit code. Without an end the program stops and the run does not.
+func (s *show) result(run string, entries []log.Entry, end *log.End, err error) int {
+	last := struct {
+		Type     string   `json:"type"`
+		Result   string   `json:"result"`
+		IsError  bool     `json:"is_error"`
+		Denials  []denial `json:"permission_denials"`
+		Cause    string   `json:"cause"`
+		Sentence string   `json:"sentence"`
+		Run      string   `json:"run"`
+	}{Type: "result", IsError: true, Denials: denials(entries), Cause: causeUnfinished, Run: run,
+		Sentence: "The program stopped before the run ended. Start it again with --run to go on."}
+	for _, e := range entries {
+		if a, ok := e.Body.(*log.Assistant); ok {
+			last.Result = textOf(a)
+		}
+	}
+	code := exitFailed
+	if err == nil && end != nil {
+		last.Cause, last.Sentence = end.Cause, end.Sentence
+		switch {
+		case end.Result == log.ResultCompleted:
+			last.IsError, code = false, exitDone
+		case end.Cause == loop.CausePerson:
+			code = exitStopped
+		case end.Result == log.ResultStopped:
+			code = exitLimit
+		}
+	}
+	s.line(last)
+	return code
+}
+
+func textOf(a *log.Assistant) string {
+	var parts []string
+	for _, b := range a.Blocks {
+		if b.Type == log.BlockText && b.Text != "" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// denials gives the calls that did not run because a rule or a person said no.
+func denials(entries []log.Entry) []denial {
+	calls := map[log.CallRef]denial{}
+	out := []denial{}
+	for _, e := range entries {
+		switch body := e.Body.(type) {
+		case *log.Assistant:
+			for i, b := range body.Blocks {
+				if b.Type == log.BlockToolCall {
+					calls[log.CallRef{Answer: e.Seq, Block: i}] = denial{Tool: b.Tool, Args: b.Args}
+				}
+			}
+		case *log.Ask:
+			if body.For.In != 0 {
+				calls[body.For] = denial{Tool: body.Tool, Args: body.Args}
+			}
+		case *log.ToolEnd:
+			if body.Outcome == log.OutcomeDenied && body.For != nil {
+				d := calls[*body.For]
+				d.Entry = e.Seq
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}

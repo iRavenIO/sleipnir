@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/policy"
 )
 
 // maxResumes is how often a run is taken up at the same step before it ends.
@@ -32,6 +33,17 @@ type ResumeOptions struct {
 	// RestoredBefore says that logs were put back from a copy at this time. The keeper may have been put back with them,
 	// and then only this can show that a log is an older one.
 	RestoredBefore time.Time
+	// Anew says what holds for this start, whatever the log says. It is for a log that lies where others can write. With
+	// it, no yes that stands in the log or waits in the inbox counts any more, and a question is asked again. A call that
+	// began goes on only if the policy allows it without a question. The run gets a mark, as if it had read text from
+	// outside. What the log says was done counts against the limits as before.
+	Anew *Anew
+}
+
+// Anew takes the place of what a log says about the rules of its run.
+type Anew struct {
+	Limits log.Limits // as in Create
+	Person bool
 }
 
 // Resume takes a run up from its log. Go then goes on where the run stopped. It is also the way to a run that has
@@ -59,6 +71,11 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	for _, e := range entries {
 		r.remember(e)
 	}
+	if opt.Anew != nil {
+		if err := r.anew(ctx, *opt.Anew); err != nil {
+			return nil, err
+		}
+	}
 
 	kept, known, err := cfg.Keeper.Last(ctx, r.id)
 	if err != nil {
@@ -77,10 +94,44 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	if _, err := r.append(ctx, &log.Resume{Program: cfg.Program, Open: open(entries)}); err != nil {
 		return nil, err
 	}
+	if r.doubts {
+		if err := r.mark(ctx, 0, causeTakenUp); err != nil {
+			return nil, err
+		}
+	}
 	if r.resumes() >= maxResumes {
 		return r, r.end(ctx, CauseResumeLoop, textGivenUp)
 	}
 	return r, nil
+}
+
+// anew stops trusting the log for this start.
+func (r *Run) anew(ctx context.Context, a Anew) error {
+	limits, err := fillLimits(a.Limits)
+	if err != nil {
+		return err
+	}
+	r.limits, r.person = r.lower(limits), a.Person
+	r.doubts, r.upTo = true, uint64(len(r.entries))
+	items, err := r.cfg.Store.Items(ctx)
+	if err != nil {
+		return fmt.Errorf("loop: the inbox: %w", err)
+	}
+	for _, it := range items {
+		if body, err := log.ParseItem(it); err != nil || body.Kind() != log.KindAnswer {
+			continue
+		}
+		if err := r.cfg.Store.DoneItem(ctx, it.ID); err != nil {
+			return fmt.Errorf("loop: the inbox: %w", err)
+		}
+	}
+	return nil
+}
+
+// mayGoOn says whether a call that began before the program stopped may run again.
+func (r *Run) mayGoOn(t knownTool, began log.Effect, b log.Block) bool {
+	d := r.judgeCall(b.Tool, b.Args).Decision
+	return t.effect == began && t.effect != log.EffectOnce && d != policy.Deny && (!r.doubts || d == policy.Allow)
 }
 
 // resumes counts how often the run was taken up since anything came of it. A model call that began does not count as

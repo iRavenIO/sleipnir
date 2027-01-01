@@ -399,7 +399,6 @@ func TestInnerCalls(t *testing.T) {
 		"two at once":                     {5, in(CallRef{Answer: 3, In: 4, Nth: 2})},
 		"the outer call ends first":       {5, &ToolEnd{Start: 4, Outcome: OutcomeOK}},
 		"it ends before a question":       {7, &ToolEnd{Start: 4, Outcome: OutcomeOK}},
-		"a second question":               {7, &Ask{Ask: testAsk, For: CallRef{Answer: 3, In: 4, Nth: 2}, Tool: "send", Touches: "It."}},
 		"the question is jumped over":     {7, in(CallRef{Answer: 3, In: 4, Nth: 3})},
 		"in without nth":                  {4, in(CallRef{Answer: 3, In: 4})},
 		"nth without in":                  {4, in(CallRef{Answer: 3, Nth: 1})},
