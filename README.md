@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. There is no program to start yet. The rest of this page says what Sleipnir is going to do.
+**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. It works with files in a folder. The command `sleipnir` cannot start a run yet; it can undo one. The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -148,6 +148,9 @@ The policy decides about each call by the name of the tool, in this order:
 | `agent.ask.timeout_minutes`, `agent.ask.max` | How long a question waits, and how many a run may ask: 60 and 20 |
 | `agent.fetch.allow` | The hosts with paths that `fetch` may read without a question |
 | `agent.tainted` | What becomes of outward calls once text from outside has entered the run: `ask` (the default), `deny` or `allow` |
+| `agent.paths.deny` | Patterns of paths that can be neither read nor written |
+| `agent.paths.readonly` | Patterns of paths that cannot be written |
+| `agent.paths.stranger` | Patterns of paths that hold what a stranger wrote. Reading one marks the run, and `**` marks it from its first entry |
 | `agent.mcp.read` | The policy answers for it, but the loop has no tool yet that needs it |
 
 The policy is not kept in the log. Whoever takes a run up gives it anew, and a rule that denies wins over a yes in the log.
@@ -178,7 +181,7 @@ With the tool `ask` the model asks the person a question of content, such as whi
 
 No check makes a model deaf to a text that it reads. A page can hold an instruction, and the model may obey it. Sleipnir holds what the program can hold: once text from outside has entered a run, nothing leaves the run without a question.
 
-- The first result of `fetch` or of an MCP tool writes a `mark` entry. It stands in the log before the model reads that result, also after a crash.
+- The first result of `fetch` or of an MCP tool, or a file of a stranger, writes a `mark` entry. It stands in the log before the model reads that result, also after a crash.
 - From then on `agent.tainted` decides about each call of `fetch` and of every MCP tool, also one that only reads, because an address can carry a secret out. With `ask` the person is asked, and without a person the call is denied. The question warns the person.
 - A `yes_for_this_run` from before the mark does not hold after it. One for `fetch` holds for one host, and one for an MCP tool for that tool.
 
@@ -190,6 +193,22 @@ The calls of one answer are decided together: the model wrote them before it rea
 
 `tool/dial` makes the connection. It resolves a name once and connects to the address that it has checked. It refuses private, local and metadata addresses in IPv4 and IPv6, and addresses that are written as a number in another form. It uses no proxy.
 
+## Files
+
+`tool/files` gives a run six tools: `read`, `list`, `find` and `search` only read, `write` and `edit` change a file. `files.Open` opens the folder once, when the run starts, and no argument of a tool can change it. Further folders that the run can only read have a name, such as `@docs`.
+
+- **No path leads out.** A link, a `..` or a file that is swapped during a call ends in an error.
+- **Rules about paths hold for the place that a path leads to**, after its links are followed. A pattern such as `secrets` holds for everything below it too, `**/.env` for every `.env`. The case of letters does not count.
+- **A write is done in one step**, so a file is never half written. Before it begins, the log holds the SHA-256 of the old and of the new content. After a crash the tool compares: if the file is the new one, the call is done; if it is the old one, it is written; if it is neither, the outcome is `unknown`.
+
+The old content of each file is kept as a blob beside the log. To put the files of a run back, end the run and call:
+
+```bash
+sleipnir undo --root <folder> --log <folder of the logs>/<run>.jsonl
+```
+
+A file that somebody else has changed since stays as it is, and the command says so. Folders that the run made stay too. Only what `write` and `edit` did can be put back.
+
 ## A long run
 
 The window of a model is the number of tokens that it can hold at once. `Create.Window` names it. Without it a run is never made shorter; the smallest that a run takes is 32,000.
@@ -200,7 +219,7 @@ The window of a model is the number of tokens that it can hold at once. `Create.
 
 A `compact` entry holds the summary. After it a request begins with three parts:
 
-1. **The kept list.** The program makes it from the log and never from the summary: the task, the later messages of the person, the questions with their answers, the calls that were denied or whose outcome is unknown, the references of the newest 100 long results, and what is used of the limits. It has at most 30,000 tokens. What has no room gives way from the end of this list, but never the task. A task over 8 KiB stands there with its start and its end.
+1. **The kept list.** The program makes it from the log and never from the summary: the task, the later messages of the person, the questions with their answers, the calls that were denied or whose outcome is unknown, the newest 200 paths of files that the run wrote, the references of the newest 100 long results, and what is used of the limits. It has at most 30,000 tokens. What has no room gives way from the end of this list, but never the task. A task over 8 KiB stands there with its start and its end.
 2. **The summary**, under a heading that calls it data. Each of its lines begins with `| `, so no line of it can pass for a message of the person.
 3. **The newest entries**, up to 15,000 tokens, word for word.
 

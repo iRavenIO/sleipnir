@@ -86,11 +86,29 @@ func markedAt(entries []log.Entry) uint64 {
 	return 0
 }
 
+// mark writes that text from outside has entered the run, unless that stands in the log already. entry is the one that
+// brought it, or 0.
+func (r *Run) mark(ctx context.Context, entry uint64, cause string) error {
+	r.marking.Lock() // calls that read run side by side
+	defer r.marking.Unlock()
+	if markedAt(r.Entries()) != 0 {
+		return nil
+	}
+	_, err := r.append(ctx, &log.Mark{Entry: entry, Cause: cause})
+	return err
+}
+
+// causeStranger is the cause of a mark that a run has because everything in its folder comes from a stranger.
+const causeStranger = "agent.paths.stranger"
+
 // markOutside writes the mark once a result from outside stands in the log. It runs before the model can read that
 // result, so each call that the model makes with it in mind is one after the mark, also if a crash came in between.
 func (r *Run) markOutside(ctx context.Context) error {
 	if markedAt(r.entries) != 0 {
 		return nil
+	}
+	if r.cfg.Policy.Paths.AllStranger() {
+		return r.mark(ctx, 0, causeStranger)
 	}
 	tools := map[uint64]string{}
 	for _, e := range r.entries {
@@ -101,8 +119,7 @@ func (r *Run) markOutside(ctx context.Context) error {
 			// The text of an error can come from outside too. The other outcomes have texts of this program.
 			name := tools[body.Start]
 			if name != "" && r.isOutward(name) && (body.Outcome == log.OutcomeOK || body.Outcome == log.OutcomeError) {
-				_, err := r.append(ctx, &log.Mark{Entry: e.Seq, Cause: name})
-				return err
+				return r.mark(ctx, e.Seq, name)
 			}
 		}
 	}

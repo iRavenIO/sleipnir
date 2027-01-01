@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/policy"
 )
 
 // Tool is one tool. The loop may run a tool of the effect class read several times at once; it never does so with
@@ -30,11 +31,39 @@ type Call struct {
 	Name string
 	// Args are the arguments, a JSON object. Nobody has compared them with the schema.
 	Args jsontext.Value
+	// Before and After are the digests of Plan, as the log holds them. After is empty if there was no plan, and Before if
+	// there was nothing before.
+	Before, After string
+	// Paths are the rules of the run about files. A tool that reaches files asks them about each one.
+	Paths policy.Paths
 }
+
+// Preparer is a tool that looks at a call before it begins. It changes nothing. A Denied refuses the call. After any
+// other error the call begins without a plan, and then Run must change nothing and say what is wrong.
+type Preparer interface {
+	Prepare(ctx context.Context, call Call) (Plan, error)
+}
+
+// Plan says what a call will change. It stands in the log before the call begins, so after a crash the tool can tell
+// whether the call was done, and a person can undo it.
+type Plan struct {
+	// Old is the content before the call, if Had says that there was one. The loop keeps it as a blob.
+	Old []byte
+	Had bool
+	// After is the SHA-256 of the content after the call. Without it there is no plan.
+	After string
+}
+
+// Denied says that a rule of the run does not allow a call. Only Preparer gives it.
+type Denied struct{ Text string }
+
+func (e *Denied) Error() string { return e.Text }
 
 // Result is what a tool gives back. Everything in it is data for the model and never an instruction.
 type Result struct {
 	Text string
+	// Outside says that the text was written by a stranger. It marks the run.
+	Outside bool
 }
 
 // Failed says that a call failed and changed nothing: the tool said so, or it never came to act. The model reads the

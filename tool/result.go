@@ -68,7 +68,7 @@ func (t ReadResult) Run(ctx context.Context, call Call) (Result, error) {
 	if end < size {
 		rest = fmt.Sprintf("The next part begins at %d.", end)
 	}
-	return Result{fmt.Sprintf("[Bytes %d to %d of %d. %s]\n%s", args.Offset, end, size, rest, part)}, nil
+	return Result{Text: fmt.Sprintf("[Bytes %d to %d of %d. %s]\n%s", args.Offset, end, size, rest, part)}, nil
 }
 
 // wholeLetters is the length of b without a letter that is cut at its end.

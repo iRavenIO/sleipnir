@@ -82,6 +82,8 @@ type Run struct {
 	unreadable map[string]bool
 	tools      map[string]knownTool
 
+	marking sync.Mutex // held while a mark is written
+
 	mu      sync.Mutex
 	entries []log.Entry
 	read    time.Time // when the clock was read last
@@ -207,6 +209,11 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	}
 	if _, err := r.append(ctx, start); err != nil {
 		return nil, err
+	}
+	if cfg.Policy.Paths.AllStranger() {
+		if err := r.mark(ctx, 0, causeStranger); err != nil {
+			return nil, err
+		}
 	}
 	r.person, r.limits, r.window = c.Person, c.Limits, c.Window
 	return r, nil

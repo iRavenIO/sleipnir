@@ -173,6 +173,7 @@ func open(entries []log.Entry) []uint64 {
 type startedCall struct {
 	seq    uint64
 	effect log.Effect
+	body   *log.ToolStart
 }
 
 // lastCalls is the last answer with what became of its calls.
@@ -205,7 +206,7 @@ func lastAnswer(entries []log.Entry) lastCalls {
 	for _, e := range entries[at+1:] {
 		switch body := e.Body.(type) {
 		case *log.ToolStart:
-			last.started[body.For] = startedCall{e.Seq, body.Effect}
+			last.started[body.For] = startedCall{e.Seq, body.Effect, body}
 			names[e.Seq] = body.For
 		case *log.ToolEnd:
 			ref := names[body.Start]

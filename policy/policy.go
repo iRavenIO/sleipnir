@@ -16,6 +16,7 @@ type Policy struct {
 	Tools     Tools
 	Fetch     Fetch
 	MCP       MCP
+	Paths     Paths
 	Model     Model
 	Limits    Limits
 	Questions Questions
