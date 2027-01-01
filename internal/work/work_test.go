@@ -1,0 +1,538 @@
+package work
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/iRavenIO/odin/pkg/cache"
+	"github.com/iRavenIO/odin/pkg/queue"
+
+	"github.com/iRavenIO/sleipnir/door"
+	"github.com/iRavenIO/sleipnir/door/fake"
+	"github.com/iRavenIO/sleipnir/internal/runs"
+	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/loop"
+	"github.com/iRavenIO/sleipnir/loop/crashtest"
+	"github.com/iRavenIO/sleipnir/policy"
+	"github.com/iRavenIO/sleipnir/tool"
+	"github.com/iRavenIO/sleipnir/tool/testtools"
+)
+
+var errAway = errors.New("it is away")
+
+// table stands for the database.
+type table struct {
+	log.MemoryKeeper
+	mu      sync.Mutex
+	rows    map[string]*row
+	away    bool
+	settled int
+}
+
+type row struct {
+	runs.Outcome
+	holder string
+}
+
+func (t *table) fault() error {
+	if t.away {
+		return errAway
+	}
+	return nil
+}
+
+func (t *table) set(away bool) { t.mu.Lock(); t.away = away; t.mu.Unlock() }
+
+func (t *table) Note(ctx context.Context, run string, seq uint64) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.away {
+		return errAway
+	}
+	return t.MemoryKeeper.Note(ctx, run, seq)
+}
+
+func (t *table) Due(context.Context, int) (out []string, _ error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, r := range t.rows {
+		if (r.State == runs.Queued || r.State == runs.Waiting) && !r.Due.After(time.Now()) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out, t.fault()
+}
+
+func (t *table) Begun(_ context.Context, after string, _ int) (out []string, _ error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, r := range t.rows {
+		if r.State == runs.Running && id > after {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out, t.fault()
+}
+
+func (t *table) Take(_ context.Context, id, holder string) (runs.Taken, bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r := t.rows[id]
+	if t.away || r.State == runs.Ended {
+		return runs.Taken{}, false, t.fault()
+	}
+	r.State, r.holder = runs.Running, holder
+	return runs.Taken{}, true, nil
+}
+
+func (t *table) Settle(_ context.Context, id, holder string, o runs.Outcome) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.away {
+		return errAway
+	}
+	if r := t.rows[id]; r.holder == holder {
+		r.Outcome, r.holder = o, ""
+		t.settled++
+	}
+	return nil
+}
+
+func (t *table) row(id string) runs.Outcome {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.rows[id].Outcome
+}
+
+// leases stand for the cache.
+type leases struct {
+	cache.Client
+	mu    sync.Mutex
+	held  map[string]string
+	ends  map[string]time.Time
+	away  bool
+	blind bool // it gives a lease to everybody
+}
+
+func (l *leases) SetNX(_ context.Context, key, value string, life time.Duration) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.away {
+		return false, errAway
+	}
+	if l.held[key] != "" && time.Now().Before(l.ends[key]) && !l.blind {
+		return false, nil
+	}
+	l.held[key], l.ends[key] = value, time.Now().Add(life)
+	return true, nil
+}
+
+// Run does what cache.IfSame does.
+func (l *leases) Run(_ context.Context, _ *cache.Script, keys []string, args ...any) (any, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.away {
+		return nil, errAway
+	}
+	key := keys[0]
+	if l.blind {
+		return int64(1), nil
+	}
+	if l.held[key] != args[0] || !time.Now().Before(l.ends[key]) {
+		return int64(0), nil
+	}
+	life := time.Duration(args[1].(int64)) * time.Millisecond
+	l.ends[key] = time.Now().Add(life)
+	return int64(1), nil
+}
+
+func (l *leases) change(f func()) { l.mu.Lock(); f(); l.mu.Unlock() }
+
+// wakes stand for the queue.
+type wakes struct {
+	mu   sync.Mutex
+	hear []func(queue.Message)
+}
+
+func (w *wakes) Follow(_ context.Context, _ string, h func(queue.Message)) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hear = append(w.hear, h)
+	return nil
+}
+
+func (w *wakes) wake(id string) {
+	data, _ := json.Marshal(map[string]string{"run": id})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, h := range w.hear {
+		h(queue.Message{Data: data})
+	}
+}
+
+type world struct {
+	t      *testing.T
+	table  *table
+	leases *leases
+	wakes  *wakes
+	disks  map[string]*crashtest.Disk
+	tools  []tool.Tool
+	policy policy.Policy
+	away   bool // the object store
+	mu     sync.Mutex
+	copies sync.WaitGroup
+}
+
+func newWorld(t *testing.T, tools ...tool.Tool) *world {
+	w := &world{t: t, table: &table{rows: map[string]*row{}}, wakes: &wakes{}, disks: map[string]*crashtest.Disk{}, tools: tools,
+		leases: &leases{held: map[string]string{}, ends: map[string]time.Time{}}}
+	w.policy.Model.Allow = []string{"small"}
+	for _, tl := range tools {
+		w.policy.Tools.Allow = append(w.policy.Tools.Allow, tl.Name())
+	}
+	return w
+}
+
+// create does what the service api does.
+func (w *world) create() string {
+	w.t.Helper()
+	id, disk := log.NewRunID(), &crashtest.Disk{}
+	if _, err := loop.Start(w.t.Context(), loop.Config{Store: disk.Open(0, false), Keeper: w.table, Door: fake.New(), Tools: w.tools, MaxTokens: 1, Program: "test"},
+		loop.Create{Run: id, Model: "small", Door: "anthropic_messages", Task: "Go.", Person: true}); err != nil {
+		w.t.Fatal(err)
+	}
+	w.disks[id] = disk
+	w.table.mu.Lock()
+	w.table.rows[id] = &row{Outcome: runs.Outcome{State: runs.Queued}}
+	w.table.mu.Unlock()
+	return id
+}
+
+type store struct {
+	log.Store
+	w *world
+}
+
+func (s store) Append(ctx context.Context, seq uint64, e log.Entry) (log.Entry, error) {
+	if s.w.isAway() {
+		return log.Entry{}, errAway
+	}
+	return s.Store.Append(ctx, seq, e)
+}
+
+func (w *world) isAway() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.away }
+
+func (w *world) setAway(away bool) { w.mu.Lock(); w.away = away; w.mu.Unlock() }
+
+// copy starts a worker and gives the way to stop it.
+func (w *world) copy(most int, model door.Door) (stop func()) {
+	ctx, cancel := context.WithCancel(w.t.Context())
+	worker := &Worker{Program: "test", Table: w.table, Cache: w.leases, Queue: w.wakes, Max: func() int { return most },
+		Open: func(_ context.Context, id, _ string) (log.Store, error) {
+			if w.isAway() {
+				return nil, errAway
+			}
+			return store{w.disks[id].Open(0, false), w}, nil
+		},
+		Equip: func(context.Context, string, *log.Start, log.Store) (loop.Config, error) {
+			return loop.Config{Door: model, Tools: w.tools, MaxTokens: 100, Policy: w.policy}, nil
+		}}
+	w.copies.Go(func() { worker.Run(ctx) })
+	return cancel
+}
+
+func (w *world) kinds(id string, kind log.Kind) (n int) {
+	entries, err := w.disks[id].Open(0, false).Read(w.t.Context(), 1)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Body.Kind() == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *world) is(id, state, cause string) {
+	w.t.Helper()
+	synctest.Wait()
+	if r := w.table.row(id); r.State != state || r.Cause != cause {
+		w.t.Fatalf("the run is %s %s, not %s %s", r.State, r.Cause, state, cause)
+	}
+}
+
+// says and calls are answers of the model.
+func says() fake.Step {
+	return fake.Step{Answer: &door.Answer{Stop: log.StopDone, Blocks: []log.Block{{Type: log.BlockText, Text: "Done."}}}}
+}
+
+func calls(names ...string) fake.Step {
+	a := &door.Answer{Stop: log.StopTools}
+	for i, name := range names {
+		a.Blocks = append(a.Blocks, log.Block{Type: log.BlockToolCall, Call: "c" + string(rune('1'+i)), Tool: name, Args: `{}`})
+	}
+	return fake.Step{Answer: a}
+}
+
+// script answers by what the conversation holds, so that it fits whichever copy asks.
+func script(steps ...fake.Step) *fake.Model {
+	return fake.NewFunc(func(req *door.Request) fake.Step {
+		n := 0
+		for _, m := range req.Messages {
+			if m.Role == door.RoleAssistant {
+				n++
+			}
+		}
+		return steps[min(n, len(steps)-1)]
+	})
+}
+
+// inTime runs a test with a clock of its own, in which the copies stop at the end.
+func inTime(t *testing.T, f func(t *testing.T)) {
+	t.Helper()
+	synctest.Test(t, f)
+}
+
+func TestRun_IsTakenByOneOfTwo(t *testing.T) {
+	for _, woken := range []bool{true, false} {
+		inTime(t, func(t *testing.T) {
+			var bench testtools.Bench
+			send := bench.New("send", log.EffectOnce, nil)
+			w := newWorld(t, send)
+			one, two := w.copy(10, script(calls("send"), says())), w.copy(10, script(calls("send"), says()))
+			synctest.Wait()
+			id := w.create()
+			if woken {
+				w.wakes.wake(id)
+			} else {
+				time.Sleep(lookEvery)
+			}
+			w.is(id, runs.Ended, loop.CauseDone)
+			if r := w.table.row(id); send.Runs() != 1 || w.table.settled != 1 || r.Turns != 2 || r.ModelCalls != 2 || r.ToolUses != 1 {
+				t.Errorf("%d runs, settled %d times, %+v", send.Runs(), w.table.settled, r)
+			}
+			one()
+			two()
+			w.copies.Wait()
+		})
+	}
+}
+
+func TestTwoHolders_OneStops(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		var bench testtools.Bench
+		slow := bench.New("send", log.EffectOnce, func(ctx context.Context, _ int, _ tool.Call) (tool.Result, error) {
+			time.Sleep(25 * time.Second)
+			return tool.Result{Text: "sent"}, nil
+		})
+		w := newWorld(t, slow)
+		w.leases.blind = true
+		id := w.create()
+		one := w.copy(10, script(calls("send"), says()))
+		time.Sleep(time.Second)
+		two := w.copy(10, script(calls("send"), says()))
+		time.Sleep(2 * time.Minute)
+		w.is(id, runs.Ended, loop.CauseDone)
+		if slow.Runs() != 1 {
+			t.Errorf("the tool ran %d times", slow.Runs())
+		}
+		one()
+		two()
+		w.copies.Wait()
+	})
+}
+
+func TestRun_GoesOnInAnotherCopy(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		var bench testtools.Bench
+		began := 0
+		read := bench.New("look", log.EffectRead, func(ctx context.Context, _ int, _ tool.Call) (tool.Result, error) {
+			if began++; began == 1 {
+				<-ctx.Done()
+				return tool.Result{}, ctx.Err()
+			}
+			return tool.Result{Text: "seen"}, nil
+		})
+		w := newWorld(t, read)
+		id := w.create()
+		one := w.copy(10, script(calls("look"), says()))
+		w.is(id, runs.Running, "")
+		one()
+		w.copies.Wait()
+		w.is(id, runs.Queued, "")
+		two := w.copy(10, script(calls("look"), says()))
+		time.Sleep(time.Second)
+		w.is(id, runs.Ended, loop.CauseDone)
+		two()
+		w.copies.Wait()
+	})
+}
+
+func TestQuestion_HoldsNoWorker(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		var bench testtools.Bench
+		send := bench.New("send", log.EffectOnce, nil)
+		w := newWorld(t, send)
+		w.policy.Tools.Allow = nil
+		first := w.create()
+		stop := w.copy(1, script(calls("send"), says()))
+		w.is(first, runs.Waiting, "")
+		second := w.create() // there is room for it
+		time.Sleep(lookEvery)
+		w.is(second, runs.Waiting, "")
+		asks := w.kinds(first, log.KindAsk)
+		if due := w.table.row(first).Due; !due.After(time.Now()) {
+			t.Fatalf("the question ends %v", due)
+		}
+		time.Sleep(time.Until(w.table.row(second).Due) + 2*lookEvery)
+		w.is(first, runs.Ended, loop.CauseDone)
+		if send.Runs() != 0 || asks != 1 || w.kinds(first, log.KindAsk) != 1 || w.kinds(first, log.KindAnswer) != 1 {
+			t.Errorf("%d runs, %d questions", send.Runs(), asks)
+		}
+		stop()
+		w.copies.Wait()
+	})
+}
+
+// slowly is a run that is at work for so long.
+func slowly(d time.Duration) *testtools.Tool {
+	var bench testtools.Bench
+	return bench.New("look", log.EffectRead, func(ctx context.Context, _ int, _ tool.Call) (tool.Result, error) {
+		select {
+		case <-ctx.Done():
+			return tool.Result{}, ctx.Err()
+		case <-time.After(d):
+			return tool.Result{Text: "seen"}, nil
+		}
+	})
+}
+
+func TestObjectStoreAway(t *testing.T) {
+	for _, away := range []time.Duration{2 * time.Minute, tryFor + 40*time.Second} {
+		inTime(t, func(t *testing.T) {
+			w := newWorld(t, slowly(10*time.Second))
+			id := w.create()
+			stop := w.copy(1, script(calls("look"), says()))
+			time.Sleep(time.Second)
+			w.setAway(true)
+			time.Sleep(away)
+			want := runs.Running
+			if away > tryFor {
+				want = runs.Queued
+			}
+			w.is(id, want, "")
+			w.setAway(false)
+			time.Sleep(restFor + 2*lookEvery)
+			w.is(id, runs.Ended, loop.CauseDone)
+			stop()
+			w.copies.Wait()
+		})
+	}
+}
+
+func TestCacheAway(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		w := newWorld(t, slowly(3*time.Minute))
+		id := w.create()
+		stop := w.copy(10, script(calls("look"), says()))
+		time.Sleep(time.Second)
+		w.leases.change(func() { w.leases.away = true })
+		late := w.create()
+		time.Sleep(time.Minute)
+		w.is(late, runs.Queued, "") // nobody can take it
+		w.leases.change(func() { w.leases.away = false; clear(w.leases.held) })
+		time.Sleep(2*time.Minute + 2*lookEvery)
+		w.is(id, runs.Ended, loop.CauseDone)
+		if n := w.kinds(id, log.KindResume); n != 1 {
+			t.Errorf("the run was taken up %d times", n)
+		}
+		time.Sleep(3 * time.Minute)
+		w.is(late, runs.Ended, loop.CauseDone)
+		stop()
+		w.copies.Wait()
+	})
+}
+
+func TestLeaseTakenByAnother(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		w := newWorld(t, slowly(time.Hour/4))
+		id := w.create()
+		stop := w.copy(10, script(calls("look"), says()))
+		time.Sleep(time.Second)
+		w.leases.change(func() { w.leases.held[leaseOf(id)], w.leases.ends[leaseOf(id)] = "another", time.Now().Add(time.Hour) })
+		time.Sleep(2 * renewEvery)
+		w.is(id, runs.Running, "") // the other one writes how it goes on
+		if w.table.settled != 0 || w.leases.held[leaseOf(id)] != "another" {
+			t.Error("the first one still writes")
+		}
+		stop()
+		w.copies.Wait()
+	})
+}
+
+func TestDatabaseAway(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		var bench testtools.Bench
+		send, look := bench.New("send", log.EffectOnce, nil), slowly(10*time.Second)
+		w := newWorld(t, look, send)
+		id := w.create()
+		stop := w.copy(10, script(calls("look"), calls("look", "send"), says()))
+		time.Sleep(time.Second)
+		w.table.set(true)
+		time.Sleep(time.Minute)
+		var ends []string
+		entries, err := w.disks[id].Open(0, false).Read(t.Context(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if end, ok := e.Body.(*log.ToolEnd); ok {
+				ends = append(ends, string(end.Outcome))
+			}
+		}
+		if send.Runs() != 0 || look.Runs() != 2 || !slices.Equal(ends, []string{"ok", "ok", "error"}) {
+			t.Errorf("the calls ended %v, sent %d times", ends, send.Runs())
+		}
+		w.table.set(false)
+		time.Sleep(lookEvery)
+		w.is(id, runs.Ended, loop.CauseDone)
+		stop()
+		w.copies.Wait()
+	})
+}
+
+func TestMostRunsOfACopy(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		w := newWorld(t, slowly(time.Minute))
+		var all []string
+		for range 3 {
+			all = append(all, w.create())
+		}
+		stop := w.copy(2, script(calls("look"), says()))
+		synctest.Wait()
+		running := 0
+		for _, id := range all {
+			if w.table.row(id).State == runs.Running {
+				running++
+			}
+		}
+		if running != 2 {
+			t.Errorf("%d runs at once", running)
+		}
+		time.Sleep(3 * time.Minute)
+		for _, id := range all {
+			w.is(id, runs.Ended, loop.CauseDone)
+		}
+		stop()
+		w.copies.Wait()
+	})
+}

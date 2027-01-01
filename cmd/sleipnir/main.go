@@ -27,6 +27,8 @@ const usage = `sleipnir works with the runs of an agent on this computer.
 As a part of Odin, with its settings in the environment:
 
   sleipnir api                                 answers the requests of the service
+  sleipnir work                                holds runs and takes their turns
+  sleipnir restored --before <time>            says that its stores were put back from a copy
   sleipnir migrate                             brings its tables and streams up to date
 
 sleipnir run --help names all flags.
@@ -73,7 +75,9 @@ func command(ctx context.Context, args []string, std streams) int {
 			}
 		}()
 		return undo(ctx, args[1:], out, errs)
-	case app.Migrate, app.API:
+	case "restored":
+		return restored(ctx, args[1:], std)
+	case app.Migrate, app.API, app.Work:
 		if len(args) > 1 {
 			break
 		}
