@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	github.com/iRavenIO/odin v0.0.0-20261228061004-ea488b51eaeb
 	golang.org/x/net v0.63.0
+	golang.org/x/term v0.49.0
 	golang.org/x/text v0.44.0
 )
 

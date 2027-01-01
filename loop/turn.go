@@ -13,7 +13,6 @@ import (
 
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/log"
-	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
 )
 
@@ -339,7 +338,7 @@ func (r *Run) runCalls(ctx context.Context, a lastCalls) error {
 			wg.Wait()
 		}
 		if start, ok := a.started[ref]; ok {
-			if ctx.Err() != nil || t.effect != start.effect || t.effect == log.EffectOnce || r.judgeCall(b.Tool, b.Args).Decision == policy.Deny {
+			if ctx.Err() != nil || !r.mayGoOn(t, start.effect, b) {
 				if t.effect == log.EffectOuter && ctx.Err() != nil {
 					return ctx.Err() // it can go on
 				}

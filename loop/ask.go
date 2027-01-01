@@ -41,23 +41,27 @@ func (r *Run) permit(ctx context.Context, others *sync.WaitGroup, ref log.CallRe
 	}
 	ask, at, answer := r.question(ref)
 	content := b.Tool == tool.AskName
-	if ask == nil {
-		ask = &log.Ask{Ask: log.NewAskID(), For: ref, Tool: b.Tool}
-		switch {
-		case content:
-			question, err := tool.Ask{}.Question(jsontext.Value(b.Args))
-			if err != nil {
-				return "", nil // the tool tells the model
-			}
-			ask.Touches = question
-		case v.Decision == policy.Allow || r.standing(b.Tool, v):
-			return "", nil
-		default:
-			ask.Touches, ask.Args = touches(r.tools[b.Tool], b.Args), b.Args
-			if v.marked {
-				ask.Touches = touchMarked + ask.Touches
-			}
+	if ask == nil && !content && (v.Decision == policy.Allow || r.standing(b.Tool, v)) {
+		return "", nil
+	}
+	// The person reads what this program says about the call, also when the question stands in the log already.
+	now := &log.Ask{Ask: log.NewAskID(), For: ref, Tool: b.Tool}
+	if content {
+		question, err := tool.Ask{}.Question(jsontext.Value(b.Args))
+		if err != nil {
+			return "", nil // the tool tells the model
 		}
+		now.Touches = question
+	} else {
+		now.Touches, now.Args = touches(r.tools[b.Tool], b.Args), b.Args
+		if v.marked {
+			now.Touches = touchMarked + now.Touches
+		}
+	}
+	if ask != nil && isAskFor(ask, b) {
+		now.Ask, ask = ask.Ask, now
+	} else {
+		ask, answer = now, nil
 		others.Wait()
 		if err := r.mayCall(); err != nil {
 			return "", err
@@ -114,6 +118,7 @@ func touches(t knownTool, args string) (text string) {
 }
 
 // question gives the question about a call, when it was asked, and the answer that counts. Each is nil if there is none.
+// A question with a yes that is not trusted is none.
 func (r *Run) question(ref log.CallRef) (ask *log.Ask, at time.Time, answer *log.Answer) {
 	for _, e := range r.Entries() {
 		switch body := e.Body.(type) {
@@ -124,6 +129,9 @@ func (r *Run) question(ref log.CallRef) (ask *log.Ask, at time.Time, answer *log
 		case *log.Answer:
 			if ask != nil && body.Ask == ask.Ask && !body.Ignored {
 				answer = body
+				if e.Seq <= r.upTo && body.Verdict != log.VerdictNo && ask.Tool != tool.AskName {
+					ask, answer = nil, nil
+				}
 			}
 		}
 	}
@@ -134,9 +142,9 @@ func (r *Run) question(ref log.CallRef) (ask *log.Ask, at time.Time, answer *log
 // after it counts.
 func (r *Run) standing(name string, v verdict) bool {
 	entries := r.Entries()
-	from := uint64(0)
+	from := r.upTo
 	if v.marked {
-		from = markedAt(entries)
+		from = max(from, markedAt(entries))
 	}
 	asks := map[string]*log.Ask{}
 	for _, e := range entries[from:] {
@@ -157,16 +165,16 @@ func (r *Run) standing(name string, v verdict) bool {
 // wait gives the answer to an open question. An answer that lies in the inbox counts also after the time is over, since
 // it may have come while no program held the run.
 func (r *Run) wait(ctx context.Context, ask *log.Ask, at time.Time) (*log.Answer, error) {
-	by := log.ByTimeout
 	until := at.Add(r.cfg.Policy.Questions.Timeout())
-	switch {
-	case !r.person:
-		by, until = log.ByNobody, at
-	case r.asked(ask.Ask) > r.cfg.Policy.Questions.Most():
-		by, until = log.ByLimit, at
-	}
 	for {
-		if by == log.ByTimeout {
+		by := log.ByTimeout
+		switch {
+		case !r.hasPerson():
+			by = log.ByNobody
+		case r.asked(ask.Ask) > r.cfg.Policy.Questions.Most():
+			by = log.ByLimit
+		}
+		if by == log.ByTimeout || by == log.ByNobody && r.person { // the last answer may have come before the person left
 			if err := r.takeAnswers(ctx); err != nil {
 				return nil, err
 			}
@@ -196,6 +204,15 @@ func (r *Run) wait(ctx context.Context, ask *log.Ask, at time.Time) (*log.Answer
 		}
 	}
 }
+
+// Leave says that nobody is there any more who could answer. Each question from now on, and one that is open, gets a no.
+// Like Look it may be called while Go runs.
+func (r *Run) Leave() {
+	r.left.Store(true)
+	r.Look()
+}
+
+func (r *Run) hasPerson() bool { return r.person && !r.left.Load() }
 
 // asked gives the number of a question in its run, from 1.
 func (r *Run) asked(id string) int {

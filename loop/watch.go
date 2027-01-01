@@ -23,7 +23,7 @@ var errSlept = errors.New("the process slept")
 var errSignal = errors.New("a signal waits")
 
 // Look says that a signal or an answer may have come. The run looks for one every ten seconds by itself; this makes it
-// look now. It is the one method that may be called while Go runs.
+// look now. It may be called while Go runs.
 func (r *Run) Look() {
 	for _, c := range []chan struct{}{r.look, r.wake} {
 		select {

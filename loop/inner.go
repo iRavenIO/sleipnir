@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/iRavenIO/sleipnir/log"
-	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
 )
 
@@ -170,7 +169,7 @@ func (r *Run) runInner(ctx context.Context, ref log.CallRef, b log.Block) (tool.
 		if denied != "" {
 			return r.closeInner(ctx, &log.ToolEnd{For: &ref, Outcome: log.OutcomeDenied}, denied)
 		}
-	} else if !known || t.effect != start.Effect || t.effect == log.EffectOnce || r.judgeCall(b.Tool, b.Args).Decision == policy.Deny {
+	} else if !known || !r.mayGoOn(t, start.Effect, b) {
 		if err := r.lose(ctx, startedCall{seq, start.Effect, start}); err != nil {
 			return tool.Inner{}, err
 		}

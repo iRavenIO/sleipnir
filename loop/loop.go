@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -66,12 +67,15 @@ type Create struct {
 }
 
 // Run is a run that this process holds. It keeps the entries in memory and never reads the log again. Its methods must
-// not be called from several goroutines at once, but for Look.
+// not be called from several goroutines at once, but for Look and Leave.
 type Run struct {
 	cfg    Config
 	id     string
 	model  string
 	person bool
+	left   atomic.Bool // the person has gone
+	doubts bool        // the log is not trusted
+	upTo   uint64      // how much of the log is not trusted
 	limits log.Limits
 	window int
 	list   []tool.Tool // the built-in tools, then those of the caller

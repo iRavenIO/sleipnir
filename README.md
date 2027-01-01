@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. It works with files in a folder. The command `sleipnir` cannot start a run yet; it can undo one. The rest of this page says what Sleipnir is going to do.
+**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. It works with files in a folder. The command `sleipnir run` is one run in one process. The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -77,6 +77,39 @@ An entry is written only if its key is absent. So of several writers of one numb
 The caller seals every object with its own functions `Seal` and `Open`. They get the key of the object and must refuse it under another key. The name of a blob is the SHA-256 of its content, so whoever can list the store can check a guess of a content.
 
 `objstore.DeleteRun` removes all objects of a run. End the run first. A bucket that keeps versions keeps the old ones.
+
+## The command
+
+`sleipnir run` is one run in one process, for a job, a step of a workflow or a program that starts it as a child:
+
+```bash
+sleipnir run --task "Say what this folder holds." --root . --log ~/runs/logs --state ~/runs/state --url https://gateway.example --key-file ~/runs/key --door openai_chat --model <model>
+```
+
+- **The flags say everything.** The command opens no port and reads no settings from the work folder. `sleipnir run --help` names all flags.
+- **The run can read its work folder.** So the logs, the state, the key and the policy must lie elsewhere, or the command does not start.
+- **`--policy`** names a JSON file with the keys of "What a run may do", such as `{"agent":{"tools":{"allow":["write","edit"]}}}`. Without one, `read`, `write` and the other tools need a yes. Without `agent.model.allow` the model of `--model` is allowed.
+- **Tools:** those of "Files", `read_result`, and `ask` if a person is there.
+
+At a terminal a line is a message, and questions are asked there. Ctrl-C ends the step in flight and the run waits for a message; a second Ctrl-C stops the run. With `--input json` another program does all this by lines of JSON. In every other case nobody is there, and each question gets a no. [`docs/events.md`](docs/events.md) describes the lines of the input and the output. The last line is always the result:
+
+```json
+{"type":"result","result":"It holds ...","is_error":false,"permission_denials":[],"cause":"done","sentence":"The model has finished.","run":"slr_..."}
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The run has completed its work |
+| 1 | It failed, or the program stopped before the run ended |
+| 2 | The command is wrong. Nothing began |
+| 3 | A limit stopped the run |
+| 4 | A person stopped the run |
+
+To go on with a run, give `--run <id>` and the other flags again, and `--message <text>` if you have something to say.
+
+- **The log gives no rights.** At each start the folder, the policy and the limits come from the flags. A yes in the log counts no more, and a question is asked again. From then on the run counts as one that has read text from outside.
+- **A log can be an older copy.** If a backup or a program that synchronises folders has put the folder of the logs back, add `--restored`. Only you can know that. The run then ends with `older_copy`, because a step that it has done may be missing in the log. Start it once more with a message to go on.
+- **`--state`** names a file that keeps how far each run has come. It finds an older copy by itself, if the file was not put back too. So it must lie outside the folder of the logs. Do not delete it.
 
 ## From the log to a request
 
@@ -154,7 +187,7 @@ The policy decides about each call by the name of the tool, in this order:
 | `agent.paths.stranger` | Patterns of paths that hold what a stranger wrote. Reading one marks the run, and `**` marks it from its first entry |
 | `agent.mcp.read` | The policy answers for it, but the loop has no tool yet that needs it |
 
-The policy is not kept in the log. Whoever takes a run up gives it anew, and a rule that denies wins over a yes in the log.
+The policy is not kept in the log. Whoever takes a run up gives it anew, and a rule that denies wins over a yes in the log. With `ResumeOptions.Anew` no yes in the log counts at all; that is for a log that lies where others can write.
 
 ### A question to the person
 

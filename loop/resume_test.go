@@ -31,6 +31,7 @@ type world struct {
 	person bool
 	policy policy.Policy
 	asker  Asker
+	anew   *Anew
 }
 
 // allowing is a policy that lets the models of the tests and the given tools through.
@@ -80,7 +81,7 @@ func (w *world) start(store log.Store) (*Run, error) {
 
 // takeUp does what a program does that finds the run after a crash.
 func (w *world) takeUp(store log.Store) (*Run, error) {
-	r, err := Resume(w.t.Context(), w.config(store), ResumeOptions{})
+	r, err := Resume(w.t.Context(), w.config(store), ResumeOptions{Anew: w.anew})
 	if errors.Is(err, ErrNoRun) {
 		return w.start(store)
 	}

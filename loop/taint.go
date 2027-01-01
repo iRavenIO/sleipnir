@@ -40,7 +40,7 @@ func (r *Run) isOutward(name string) bool {
 
 // judgeCall says what the policy makes of a call.
 func (r *Run) judgeCall(name, args string) verdict {
-	v := verdict{Decision: r.cfg.Policy.Tool(name, r.person), why: textForbidden, target: name}
+	v := verdict{Decision: r.cfg.Policy.Tool(name, r.hasPerson()), why: textForbidden, target: name}
 	rule, named := r.cfg.Policy.Rule(name)
 	if isOwn(name) && !named {
 		v.Decision = policy.Allow
@@ -56,7 +56,7 @@ func (r *Run) judgeCall(name, args string) verdict {
 			switch {
 			case r.cfg.Policy.MayFetch(u):
 				v.Decision = policy.Allow
-			case r.person:
+			case r.hasPerson():
 				v.Decision = policy.Ask
 			default:
 				v.Decision = policy.Deny
@@ -67,7 +67,7 @@ func (r *Run) judgeCall(name, args string) verdict {
 		return v
 	}
 	v.marked = true
-	switch r.cfg.Policy.AfterMark(r.person) {
+	switch r.cfg.Policy.AfterMark(r.hasPerson()) {
 	case policy.Deny:
 		v.Decision, v.why = policy.Deny, textMarked
 	case policy.Ask:
@@ -101,6 +101,9 @@ func (r *Run) mark(ctx context.Context, entry uint64, cause string) error {
 // causeStranger is the cause of a mark that a run has because everything in its folder comes from a stranger.
 const causeStranger = "agent.paths.stranger"
 
+// causeTakenUp is the cause of a mark that a run has because nobody knows who could write into its log.
+const causeTakenUp = "taken_up"
+
 // markOutside writes the mark once a result from outside stands in the log. It runs before the model can read that
 // result, so each call that the model makes with it in mind is one after the mark, also if a crash came in between.
 func (r *Run) markOutside(ctx context.Context) error {
@@ -109,6 +112,9 @@ func (r *Run) markOutside(ctx context.Context) error {
 	}
 	if r.cfg.Policy.Paths.AllStranger() {
 		return r.mark(ctx, 0, causeStranger)
+	}
+	if r.doubts {
+		return r.mark(ctx, 0, causeTakenUp)
 	}
 	tools := map[uint64]string{}
 	for _, e := range r.entries {
