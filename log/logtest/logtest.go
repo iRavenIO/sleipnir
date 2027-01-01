@@ -103,6 +103,24 @@ func Test(t *testing.T, open Holder) {
 		}
 	})
 
+	t.Run("a log with calls inside another one is read again", func(t *testing.T) {
+		run, s := begin(t)
+		sum := sha256.Sum256([]byte("{}"))
+		digest := hex.EncodeToString(sum[:])
+		add(t, s, 2, &log.ToolStart{For: log.CallRef{Answer: 1}, Tool: "script", Call: "a", Effect: log.EffectOuter, ArgsSHA256: digest})
+		for i, b := range []log.Body{
+			&log.ToolStart{For: log.CallRef{Answer: 1, In: 2, Nth: 1}, Tool: "send", Effect: log.EffectOnce, ArgsSHA256: digest, Args: "{}"},
+			&log.ToolEnd{Start: 3, Outcome: log.OutcomeOK}, &log.ToolEnd{Start: 2, Outcome: log.OutcomeOK}, user("x"),
+		} {
+			for _, holder := range []log.Store{s, open(t, run)} {
+				if entries, err := holder.Read(t.Context(), 1); err != nil || len(entries) != i+2 {
+					t.Fatalf("%d entries, %v", len(entries), err)
+				}
+			}
+			add(t, s, uint64(i+3), b)
+		}
+	})
+
 	t.Run("a log is read again", func(t *testing.T) {
 		run, s := begin(t)
 		for seq := uint64(2); seq <= 20; seq++ {

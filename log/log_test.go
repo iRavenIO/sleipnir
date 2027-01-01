@@ -433,7 +433,7 @@ func TestInnerCalls(t *testing.T) {
 		if _, _, err := chain.Line(NewEntry(testTime, c.body)); err == nil {
 			t.Errorf("%s was taken", name)
 		}
-		if chain != before {
+		if !chain.Same(&before) || chain.outer != before.outer {
 			t.Errorf("%s moved the chain", name)
 		}
 	}
@@ -478,7 +478,7 @@ func FuzzEntry(f *testing.F) {
 		place := chain
 		e, err := chain.Read(data)
 		if err != nil {
-			if chain != place {
+			if !chain.Same(&place) || chain.outer != place.outer {
 				t.Fatal("a refused line moved the chain")
 			}
 			return
