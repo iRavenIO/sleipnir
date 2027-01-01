@@ -27,6 +27,8 @@ type Step struct {
 	// CallID and ServedModel become the headers of the gateway of Odin.
 	CallID      string
 	ServedModel string
+	// Ceiling is what the answer says of the ceiling that holds. 0 says nothing.
+	Ceiling int64
 
 	// Status answers with an error in place of a stream.
 	Status int
@@ -152,6 +154,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if step.ServedModel != "" {
 		w.Header().Set("odin-served-model", step.ServedModel)
+	}
+	if step.Ceiling > 0 {
+		w.Header().Set("odin-run-ceiling-in-force", strconv.FormatInt(step.Ceiling, 10))
 	}
 	if step.Status != 0 {
 		if step.RetryAfter > 0 {

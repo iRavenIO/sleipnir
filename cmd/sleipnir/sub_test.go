@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/policy"
 )
 
 // The model stands in for both runs, so its answers come in the order of their requests.
@@ -29,7 +30,7 @@ func TestARunWithASubagent(t *testing.T) {
 		t.Errorf("without a rule: %q", ends)
 	}
 	for _, text := range []string{`{"agent":{"subagents":{"depth":3}}}`, `{"agent":{"subagents":{"max":5}}}`, `{"agent":{"subagents":{"max":-1}}}`} {
-		if _, err := readPolicy([]byte(text)); err == nil {
+		if _, err := policy.Read([]byte(text)); err == nil {
 			t.Errorf("%s was taken", text)
 		}
 	}

@@ -405,7 +405,7 @@ func (k *killer) create(t *testing.T, w *world, key, origin string) bool {
 	s.Queue, s.Tools, s.Program = nobodyHears{}, tools, "test"
 	s.Defaults = func() api.Defaults {
 		return api.Defaults{Model: "m", Door: "openai_chat", Limits: log.Limits{Turns: 20, Minutes: 20, ModelCalls: 20},
-			Products: map[string]string{scheduler: "dagr"}}
+			Products: map[string]string{scheduler: "dagr"}, Policy: rules}
 	}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: w.stack.Cache(), Clock: clock.System{}}, BaseURL: w.issuer.Base,
 		InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: w.issuer.Verifier()})

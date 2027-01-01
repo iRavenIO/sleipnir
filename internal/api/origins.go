@@ -30,6 +30,7 @@ const (
 type asked struct {
 	Create  loop.Create
 	Servers map[string]string
+	Policy  string // the document, or nothing for a run of a user
 }
 
 // product gives the name of the program whose key this is. The program never says it.
@@ -145,7 +146,7 @@ func (s *Service) beginFor(ctx context.Context, id, sealedKey string, want asked
 	if err := json.Unmarshal(data, &first); err != nil {
 		return err
 	}
-	return s.begin(ctx, first.Create, sealedKey, first.Servers)
+	return s.begin(ctx, first, sealedKey)
 }
 
 // closeOrigin makes sure that no create that was sent earlier can still begin a run.

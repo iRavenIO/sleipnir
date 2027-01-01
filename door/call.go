@@ -50,6 +50,10 @@ func (c *caller) post(ctx context.Context, body []byte, opt Options, r reader) (
 	}
 	hr.Header.Set("content-type", "application/json")
 	hr.Header.Set("accept", "text/event-stream")
+	ceiling := strconv.FormatInt(opt.Ceiling, 10)
+	if opt.Ceiling > 0 {
+		hr.Header.Set("odin-run-ceiling", ceiling)
+	}
 	c.sign(hr.Header)
 
 	res, err := client.Do(hr)
@@ -58,8 +62,15 @@ func (c *caller) post(ctx context.Context, body []byte, opt Options, r reader) (
 	}
 	defer res.Body.Close()
 	callID := shorten(res.Header.Get("odin-call-id"))
+	if opt.Ceiling > 0 && res.StatusCode/100 == 2 && res.Header.Get("odin-run-ceiling-in-force") != ceiling {
+		return nil, ErrNoCeiling
+	}
 	if res.StatusCode != http.StatusOK {
-		return nil, refusal(res, callID)
+		refused := refusal(res, callID)
+		if opt.Ceiling > 0 && refused.Status == http.StatusForbidden && refused.detail("permission") == "huginn.ceiling.run" {
+			return nil, ErrNoCeiling
+		}
+		return nil, refused
 	}
 	if kind, _, _ := mime.ParseMediaType(res.Header.Get("content-type")); kind != "text/event-stream" {
 		return nil, fmt.Errorf("%w: it is %.64q and no stream", ErrAnswer, kind)

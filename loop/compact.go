@@ -104,7 +104,7 @@ func (r *Run) compact(ctx context.Context) error {
 		if err := r.beginAsk(ctx); err != nil {
 			return err
 		}
-		a, err := r.door.Call(ctx, req, door.Options{Model: r.now.Model, MaxTokens: r.cfg.MaxTokens}, nil)
+		a, err := r.call(ctx, req, nil)
 		if err != nil && !tooLong(err) {
 			return err
 		}

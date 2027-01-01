@@ -29,7 +29,9 @@ type Event struct {
 
 // Teller makes the events of one run from its entries.
 type Teller struct {
-	Run, User string
+	Run, User string // User is the client for a run that belongs to one
+	Kind      string // user or client
+	origin    string
 	nobody    bool                   // is at the screen, so a question has its answer at once and is no event
 	open      map[log.CallRef]string // the questions by their calls
 	calls     map[uint64]log.CallRef
@@ -44,9 +46,17 @@ func (t *Teller) See(e log.Entry) *Event {
 	}
 	switch body := e.Body.(type) {
 	case *log.End:
-		return t.event(e, Ended, map[string]string{"run": t.Run, "owner": t.User, "state": states[body.Result], "at": stamp(e.At)})
+		data := map[string]string{"run": t.Run, "owner": t.User, "owner_kind": t.Kind, "owner_id": t.User, "state": states[body.Result],
+			"cause": body.Cause, "at": stamp(e.At)}
+		if t.origin != "" {
+			data["origin_id"] = t.origin
+		}
+		return t.event(e, Ended, data)
 	case *log.Start:
 		t.nobody = !body.Person
+		if body.Origin != nil {
+			t.origin = body.Origin.ID
+		}
 	case *log.Ask:
 		if t.nobody {
 			return nil

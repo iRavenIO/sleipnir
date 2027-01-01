@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -236,5 +237,36 @@ func TestKeeper(t *testing.T) {
 	w.Heimdall.Key = func(context.Context) ([]byte, error) { return nil, nil }
 	if err := w.Begin(t.Context(), "run_1", "of-the-user"); !errors.Is(err, ErrNoKey) {
 		t.Errorf("%v", err)
+	}
+}
+
+// A run of a client has no user. It calls with the key of the service, and nobody asks Heimdall for a credential.
+func TestPass_OfAClient(t *testing.T) {
+	var key []byte
+	keeper := &Keeper{Heimdall: Heimdall{Base: "http://127.0.0.1:1", Key: func(context.Context) ([]byte, error) { return slices.Clone(key), nil }}}
+	pass := keeper.Pass("run_1")
+	pass.Client, pass.Ceiling, pass.Tags = "kcl_1", 25, map[string]string{"schedule": "sch_1"}
+	var token string
+	var sent door.Options
+	d := pass.Door(func(with string) door.Door {
+		token = with
+		return doorFunc(func(opt door.Options) error { sent = opt; return nil })
+	})
+	if _, err := d.Call(t.Context(), nil, door.Options{}, nil); !errors.Is(err, ErrNone) || sent.Header != nil {
+		t.Errorf("without a key: %v", err)
+	}
+	if err := keeper.Ready(t.Context()); !errors.Is(err, ErrNoKey) {
+		t.Errorf("without a key: %v", err)
+	}
+	key = []byte("the key of the service")
+	if _, err := d.Call(t.Context(), nil, door.Options{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if h := sent.Header; token != string(key) || sent.Ceiling != 25 || h.Get("odin-tag-run") != "run_1" || h.Get("odin-tag-client") != "kcl_1" ||
+		h.Get("odin-tag-schedule") != "sch_1" {
+		t.Errorf("token %q, options %+v", token, sent)
+	}
+	if err := keeper.Ready(t.Context()); err != nil {
+		t.Error(err)
 	}
 }

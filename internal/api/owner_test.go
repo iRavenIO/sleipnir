@@ -71,6 +71,12 @@ func TestCreate_ForAClient(t *testing.T) {
 			t.Errorf("%s: %v", field, err)
 		}
 	}
+	for _, document := range []string{"", "{", `{"agent":{"tool":{}}}`} {
+		def.Policy = document
+		if err := refused(t, def, who, `{"task":"x","instructions":"i","model":"m","ceiling_credits":5,`+limits+`}`); !errs.Is(err, "policy_required") {
+			t.Errorf("with the policy %q: %v", document, err)
+		}
+	}
 	person := credential.Caller{Kind: credential.User, User: "usr_1"}
 	for field, rest := range map[string]string{"origin": `{"id":"fir_1"}`, "present": "false", "marked": "true", "tags": "{}"} {
 		err := refused(t, def, person, `{"task":"x","`+field+`":`+rest+`}`)

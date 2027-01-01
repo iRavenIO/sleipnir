@@ -23,8 +23,8 @@ type outbox struct {
 	more   chan struct{}
 }
 
-func newOutbox(run, user string, sent uint64) *outbox {
-	return &outbox{teller: tell.Teller{Run: run, User: user}, sent: sent, more: make(chan struct{}, 1)}
+func newOutbox(run, kind, owner string, sent uint64) *outbox {
+	return &outbox{teller: tell.Teller{Run: run, Kind: kind, User: owner}, sent: sent, more: make(chan struct{}, 1)}
 }
 
 // see takes entries of the log in their order. It knows those that it has seen.
@@ -102,7 +102,7 @@ func (w *Worker) lookUntold(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		o := newOutbox(u.ID, u.User, u.Seq)
+		o := newOutbox(u.ID, u.Kind, u.User, u.Seq)
 		if err := w.replay(ctx, u, o); err != nil {
 			logx.Event(ctx, "run.events_wait", logx.ID(u.ID), logx.ErrorKind("store"))
 			continue // the next one may be readable

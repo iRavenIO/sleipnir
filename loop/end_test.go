@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -576,5 +577,27 @@ func TestACrashWhileTheRunStops(t *testing.T) {
 				t.Errorf("write %d: %d runs, %v", k, act.Runs(), words)
 			}
 		}
+	}
+}
+
+// The gateway says that money is at its end, or does not hold the run to its ceiling. Nothing runs after that.
+func TestTheEndOfTheMoney(t *testing.T) {
+	reached := func(kind string) error {
+		return &door.Error{Status: http.StatusTooManyRequests, Code: "ceiling_reached", Details: jsontext.Value(`{"subject_kind":"` + kind + `","window":"run"}`)}
+	}
+	for name, c := range map[string]struct {
+		err   error
+		cause string
+	}{
+		"the run's own ceiling": {reached("run"), CauseCeiling},
+		"that of a team":        {reached("team"), CauseCeilingShared},
+		"no details":            {&door.Error{Status: http.StatusTooManyRequests, Code: "ceiling_reached"}, CauseCeilingShared},
+		"no ceiling in force":   {door.ErrNoCeiling, CauseNoCeiling},
+	} {
+		t.Run(name, func(t *testing.T) { start(t, []fake.Step{{Err: c.err}}).turn(t, c.cause) })
+	}
+	busy := &door.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Details: jsontext.Value(`{"subject_kind":"run"}`)}
+	if _, err := start(t, []fake.Step{{Err: busy}}).Go(t.Context()); !errors.Is(err, busy) {
+		t.Errorf("a gateway that is busy says nothing about the money: %v", err)
 	}
 }

@@ -528,3 +528,37 @@ func TestFake(t *testing.T) {
 		t.Errorf("calls %+v", calls)
 	}
 }
+
+// Before anything of an answer is used, the gateway has to say that the ceiling of the run holds.
+func TestCeiling(t *testing.T) {
+	simple := fixture(t, "done")
+	good := func(ceiling int64) standin.Step { return standin.Step{Stream: simple, Ceiling: ceiling} }
+	right := map[string]any{"permission": "huginn.ceiling.run"}
+	for name, c := range map[string]struct {
+		step standin.Step
+		want error // nil says that the call is not about the ceiling
+		fine bool
+	}{
+		"it holds":                  {good(25), nil, true},
+		"nothing said":              {good(0), door.ErrNoCeiling, false},
+		"another amount":            {good(250), door.ErrNoCeiling, false},
+		"the key may not set one":   {standin.Step{Status: 403, Code: "forbidden", Details: right}, door.ErrNoCeiling, false},
+		"the key may not call":      {standin.Step{Status: 403, Code: "forbidden", Details: map[string]any{"permission": "huginn.call"}}, nil, false},
+		"the gateway is busy":       {standin.Step{Status: 429, Code: "rate_limited"}, nil, false},
+		"the gateway has a failure": {standin.Step{Status: 503, Code: "meter_unavailable"}, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, d := open(t, c.step)
+			heard := 0
+			opt := options
+			opt.Ceiling = 25
+			a, err := d.Call(t.Context(), ask(), opt, func(door.Event) { heard++ })
+			if (err == nil) != c.fine || errors.Is(err, door.ErrNoCeiling) != (c.want != nil) || !c.fine && (a != nil || heard != 0) {
+				t.Errorf("%v, and %d events", err, heard)
+			}
+			if h := s.Requests()[0].Header.Get("odin-run-ceiling"); h != "25" {
+				t.Errorf("the request names the ceiling %q", h)
+			}
+		})
+	}
+}

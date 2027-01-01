@@ -37,6 +37,9 @@ func (t *Table) Begun(ctx context.Context, after string, limit int) ([]string, e
 // Taken is what a worker needs of a run that it took.
 type Taken struct {
 	User, Key string
+	// Kind is OwnerUser or OwnerClient, and then User is the client and Ceiling the most that the run may cost.
+	Kind    string
+	Ceiling int64
 	// Seq is the last entry whose events the queue has.
 	Seq uint64
 	// Told is how often a person had sent something when the run was taken.
@@ -55,10 +58,10 @@ func (t *Table) Take(ctx context.Context, id, holder string) (got Taken, ok bool
 	}
 	// Not the number of rows, as in Open.
 	var restored, seq int64
-	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT owner_id, data_key, told, told_seq," +
+	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT owner_id, owner_kind, ceiling_credits, data_key, told, told_seq," +
 		" COALESCE((SELECT restored_at FROM sleipnir_restored WHERE tenant_id = r.tenant_id), 0)" +
 		" FROM sleipnir_runs r WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ?",
-		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &got.Told, &seq, &restored)
+		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Kind, &got.Ceiling, &got.Key, &got.Told, &seq, &restored)
 	if errs.Is(err, "not_found") {
 		return got, false, nil
 	}
@@ -133,8 +136,8 @@ func (t *Table) Tell(ctx context.Context, id string, answered bool) error {
 
 // Untold is a run whose holder has left it before it was known that the queue has all of its events.
 type Untold struct {
-	ID, User, Key, Holder string
-	Seq                   uint64 // the last entry whose events the queue has
+	ID, User, Kind, Key, Holder string
+	Seq                         uint64 // the last entry whose events the queue has
 }
 
 // untoldFor is how long a holder has to send the events itself.
@@ -142,7 +145,7 @@ const untoldFor = 10 * time.Second
 
 // Untold gives such runs, the oldest first.
 func (t *Table) Untold(ctx context.Context, limit int) (out []Untold, err error) {
-	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, owner_id, data_key, untold, told_seq FROM sleipnir_runs" +
+	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, owner_id, owner_kind, data_key, untold, told_seq FROM sleipnir_runs" +
 		" WHERE tenant_id = ? AND phase = ? AND untold <> '' AND updated_at <= ? ORDER BY updated_at LIMIT ?",
 		Args: []any{t.Tenant, open, t.now() - untoldFor.Milliseconds(), limit}})
 	if err != nil {
@@ -153,7 +156,7 @@ func (t *Table) Untold(ctx context.Context, limit int) (out []Untold, err error)
 			u   Untold
 			seq int64
 		)
-		if err := rows.Scan(&u.ID, &u.User, &u.Key, &u.Holder, &seq); err != nil {
+		if err := rows.Scan(&u.ID, &u.User, &u.Kind, &u.Key, &u.Holder, &seq); err != nil {
 			return nil, err
 		}
 		u.Seq = uint64(seq)

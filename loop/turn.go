@@ -294,12 +294,30 @@ func (r *Run) request(ctx context.Context) (*door.Request, error) {
 	return req, ctx.Err()
 }
 
+// call asks the model. It gives an endError when the money of the run is at its end.
+func (r *Run) call(ctx context.Context, req *door.Request, emit func(door.Event)) (*door.Answer, error) {
+	a, err := r.door.Call(ctx, req, door.Options{Model: r.now.Model, MaxTokens: r.cfg.MaxTokens}, emit)
+	if errors.Is(err, door.ErrNoCeiling) {
+		return nil, &endError{CauseNoCeiling}
+	}
+	if refused := (*door.Error)(nil); errors.As(err, &refused) {
+		switch refused.Ceiling() {
+		case "":
+		case "run":
+			return nil, &endError{CauseCeiling}
+		default:
+			return nil, &endError{CauseCeilingShared}
+		}
+	}
+	return a, err
+}
+
 // ask sends a request and keeps the answer.
 func (r *Run) ask(ctx context.Context, req *door.Request) error {
 	if err := r.beginAsk(ctx); err != nil {
 		return err
 	}
-	a, err := r.door.Call(ctx, req, door.Options{Model: r.now.Model, MaxTokens: r.cfg.MaxTokens}, r.cfg.Emit)
+	a, err := r.call(ctx, req, r.cfg.Emit)
 	if err != nil {
 		return err
 	}
