@@ -115,6 +115,9 @@ const causeStranger = "agent.paths.stranger"
 // causeTakenUp is the cause of a mark that a run has because nobody knows who could write into its log.
 const causeTakenUp = "taken_up"
 
+// causeTask is the cause of a mark that a run has because its task comes from a stranger.
+const causeTask = "task"
+
 // markOutside writes the mark once a result from outside stands in the log. It runs before the model can read that
 // result, so each call that the model makes with it in mind is one after the mark, also if a crash came in between.
 func (r *Run) markOutside(ctx context.Context) error {
@@ -126,6 +129,9 @@ func (r *Run) markOutside(ctx context.Context) error {
 	}
 	if r.doubts {
 		return r.mark(ctx, 0, causeTakenUp)
+	}
+	if start, ok := r.entries[0].Body.(*log.Start); ok && start.Marked {
+		return r.mark(ctx, 0, causeTask)
 	}
 	tools := map[uint64]string{}
 	for _, e := range r.entries {

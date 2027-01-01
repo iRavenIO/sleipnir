@@ -61,4 +61,22 @@ func TestCreate_ForAClient(t *testing.T) {
 			t.Errorf("a ceiling of %s: %v", ceiling, err)
 		}
 	}
+	for field, rest := range map[string]string{
+		"present":   `"present":true`,
+		"tags":      `"tags":{"run":"x"}`,
+		"tags, two": `"tags":{"hook":"a\nb"}`,
+	} {
+		err := refused(t, def, who, `{"task":"x","instructions":"i","model":"m","ceiling_credits":5,`+limits+`,`+rest+`}`)
+		if !errs.Is(err, "invalid_request") {
+			t.Errorf("%s: %v", field, err)
+		}
+	}
+	person := credential.Caller{Kind: credential.User, User: "usr_1"}
+	for field, rest := range map[string]string{"origin": `{"id":"fir_1"}`, "present": "false", "marked": "true", "tags": "{}"} {
+		err := refused(t, def, person, `{"task":"x","`+field+`":`+rest+`}`)
+		var e *errs.Error
+		if !errors.As(err, &e) || fmt.Sprint(e.Details["field"]) != field {
+			t.Errorf("a person with %s: %v", field, err)
+		}
+	}
 }

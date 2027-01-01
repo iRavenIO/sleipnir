@@ -177,6 +177,7 @@ func TestDoor(t *testing.T) {
 	var fails error
 	pass := w.Pass("run_1")
 	pass.Now = func() (string, string) { return "the trace", "the span" }
+	pass.Tags = map[string]string{"schedule": "sch_1"}
 	d := pass.Door(func(with string) door.Door {
 		token = with
 		return doorFunc(func(opt door.Options) error { sent = append(sent, opt.Header); return fails })
@@ -189,7 +190,7 @@ func TestDoor(t *testing.T) {
 	}
 	h := sent[0]
 	if token != "old" || h.Get("odin-tag-run") != "run_1" || h.Get("odin-session-id") != "run_1" || h.Get("odin-trace-id") != "the trace" ||
-		h.Get("odin-parent-id") != "the span" || h.Get("X-Own") != "1" || len(given) != 1 {
+		h.Get("odin-parent-id") != "the span" || h.Get("X-Own") != "1" || h.Get("odin-tag-schedule") != "sch_1" || len(given) != 1 {
 		t.Errorf("token %q, header %v, given %v", token, h, given)
 	}
 	if fmt.Sprint(sent[0]) != fmt.Sprint(sent[1]) {

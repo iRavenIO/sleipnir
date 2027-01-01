@@ -1,11 +1,13 @@
 package runs
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
 	"errors"
+	"io"
 
 	"github.com/iRavenIO/odin/pkg/sealer"
 
@@ -64,6 +66,42 @@ func (l *Logs) Open(ctx context.Context, run, sealedKey string) (*objstore.Store
 		return nil, err
 	}
 	return objstore.New(ctx, cfg, run)
+}
+
+// First keeps what a create asks for, sealed as the log is. Of several creates of one run the first one counts: each gets what
+// that one has kept.
+func (l *Logs) First(ctx context.Context, run, sealedKey string, asked []byte) ([]byte, error) {
+	key, err := l.Keys.Open(ctx, sealKey, sealedKey, l.place(run))
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	seal, open, err := sealing(key)
+	if err != nil {
+		return nil, err
+	}
+	objects, err := l.Objects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name := l.folder(run) + "create"
+	sealed, err := seal(ctx, name, asked)
+	if err != nil {
+		return nil, err
+	}
+	won, err := objects.PutIfAbsent(ctx, name, bytes.NewReader(sealed), int64(len(sealed)))
+	if err != nil || won {
+		return asked, err
+	}
+	there, err := objects.Get(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = there.Close() }()
+	if sealed, err = io.ReadAll(there); err != nil {
+		return nil, err
+	}
+	return open(ctx, name, sealed)
 }
 
 // Live gives the way to seal what a worker tells of a run before it is in the log, and the way to read it, both with the

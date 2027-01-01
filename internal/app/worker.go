@@ -51,7 +51,7 @@ func (p *program) newWorker() *work.Worker {
 // question to the person.
 func (p *program) equip(ctx context.Context, _ string, start *log.Start, store log.Store, spans *trace.Run) (loop.Config, error) {
 	pass := p.credentials().Pass(start.Run)
-	pass.Now = spans.Now
+	pass.Now, pass.Tags = spans.Now, start.Tags
 	doors := doorsAt(p.baseURL+"/huginn", pass)
 	model, err := doors(start.Door)
 	if err != nil {

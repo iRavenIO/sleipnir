@@ -79,6 +79,8 @@ type Pass struct {
 	run string
 	// Now gives the trace and the span to which a call of a model belongs. It may be nil.
 	Now func() (trace, span string)
+	// Tags are those of the create.
+	Tags map[string]string
 
 	mu   sync.Mutex
 	held Credential
@@ -144,6 +146,9 @@ func (p *Pass) header() http.Header {
 	h := http.Header{}
 	h.Set("odin-tag-run", p.run)
 	h.Set("odin-session-id", p.run)
+	for name, value := range p.Tags {
+		h.Set("odin-tag-"+name, value)
+	}
 	if p.Now != nil {
 		if trace, span := p.Now(); trace != "" {
 			h.Set("odin-trace-id", trace)
