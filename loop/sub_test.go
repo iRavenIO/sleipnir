@@ -146,13 +146,25 @@ func TestACrashAtEachWriteOfATree(t *testing.T) {
 func TestFourSubagentsAtOnce(t *testing.T) {
 	for _, c := range []struct{ most, want int }{{0, 4}, {2, 2}, {9, 4}} {
 		var mu sync.Mutex
-		now, most := 0, 0
+		now, most, full := 0, 0, make(chan struct{})
 		look := new(testtools.Bench).New("look", log.EffectRead, func(context.Context, int, tool.Call) (tool.Result, error) {
 			mu.Lock()
 			now++
-			most = max(most, now)
+			if most = max(most, now); most == c.want {
+				select {
+				case <-full:
+				default:
+					close(full)
+				}
+			}
 			mu.Unlock()
-			time.Sleep(20 * time.Millisecond)
+			// Nobody goes on before as many are at work as may be, however slow the computer is.
+			select {
+			case <-full:
+			case <-time.After(20 * time.Second):
+				t.Errorf("max %d: %d never were at work at once", c.most, c.want)
+			}
+			time.Sleep(5 * time.Millisecond) // time for one too many
 			mu.Lock()
 			now--
 			mu.Unlock()
