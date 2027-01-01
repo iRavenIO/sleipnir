@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/iRavenIO/sleipnir/log"
@@ -231,6 +232,17 @@ func open(entries []log.Entry) []uint64 {
 		}
 		if waits || e.Seq == o.model {
 			out = append(out, e.Seq)
+		}
+	}
+	return out
+}
+
+// OpenAsks gives the questions of a log that wait for an answer, for a program that shows a run and does not hold it.
+func OpenAsks(entries []log.Entry) (out []log.Entry) {
+	waits := open(entries)
+	for _, e := range entries {
+		if e.Body.Kind() == log.KindAsk && slices.Contains(waits, e.Seq) {
+			out = append(out, e)
 		}
 	}
 	return out

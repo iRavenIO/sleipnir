@@ -33,11 +33,13 @@ type table struct {
 	rows    map[string]*row
 	away    bool
 	settled int
+	before  func() // it runs before a run is left
 }
 
 type row struct {
 	runs.Outcome
 	holder string
+	told   int64
 }
 
 func (t *table) fault() error {
@@ -90,20 +92,27 @@ func (t *table) Take(_ context.Context, id, holder string) (runs.Taken, bool, er
 		return runs.Taken{}, false, t.fault()
 	}
 	r.State, r.holder = runs.Running, holder
-	return runs.Taken{}, true, nil
+	return runs.Taken{Told: r.told}, true, nil
 }
 
-func (t *table) Settle(_ context.Context, id, holder string, o runs.Outcome) error {
+func (t *table) Settle(_ context.Context, id, holder string, told int64, o runs.Outcome) (int64, error) {
+	if t.before != nil {
+		t.before()
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.away {
-		return errAway
+		return 0, errAway
 	}
-	if r := t.rows[id]; r.holder == holder {
+	r := t.rows[id]
+	if r.holder == holder && told != r.told && o.State != runs.Queued {
+		return r.told, nil
+	}
+	if r.holder == holder {
 		r.Outcome, r.holder = o, ""
 		t.settled++
 	}
-	return nil
+	return 0, nil
 }
 
 func (t *table) row(id string) runs.Outcome {
@@ -533,6 +542,66 @@ func TestMostRunsOfACopy(t *testing.T) {
 		time.Sleep(3 * time.Minute)
 		for _, id := range all {
 			w.is(id, runs.Ended, loop.CauseDone)
+		}
+		stop()
+		w.copies.Wait()
+	})
+}
+
+// send does what the service api does with something that a person sends.
+func (w *world) send(id string, body log.Body) {
+	w.t.Helper()
+	data, err := log.MarshalItem(body)
+	if err == nil {
+		err = w.disks[id].Open(0, false).PutItem(w.t.Context(), log.NewItemID(), data)
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.table.mu.Lock()
+	defer w.table.mu.Unlock()
+	r := w.table.rows[id]
+	r.told++
+	if r.State == runs.Ended || r.State == runs.Waiting {
+		r.Outcome = runs.Outcome{State: runs.Queued}
+	}
+}
+
+func TestStop_CutsACallWithoutAMessage(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		w := newWorld(t, slowly(20*time.Minute))
+		id := w.create()
+		stop := w.copy(1, script(calls("look"), says()))
+		w.is(id, runs.Running, "")
+		w.send(id, &log.Signal{Signal: log.SignalStop})
+		time.Sleep(inboxEvery + time.Millisecond)
+		w.is(id, runs.Ended, loop.CausePerson)
+		w.send(id, &log.User{Text: "Go on."})
+		time.Sleep(lookEvery)
+		w.is(id, runs.Ended, loop.CauseDone)
+		if n := w.kinds(id, log.KindToolEnd); n != 1 {
+			t.Errorf("%d calls are closed", n)
+		}
+		stop()
+		w.copies.Wait()
+	})
+}
+
+// What a person sends while the worker is about to leave the run is not left lying.
+func TestMessageInTheLastMoment(t *testing.T) {
+	inTime(t, func(t *testing.T) {
+		w := newWorld(t)
+		id, sent := w.create(), false
+		w.table.before = func() {
+			if !sent {
+				sent = true
+				w.send(id, &log.User{Text: "One more thing."})
+			}
+		}
+		stop := w.copy(1, script(says()))
+		w.is(id, runs.Ended, loop.CauseDone)
+		if n := w.kinds(id, log.KindUser); n != 2 || w.table.settled != 1 {
+			t.Errorf("%d messages were read, and the run was left %d times", n, w.table.settled)
 		}
 		stop()
 		w.copies.Wait()

@@ -42,6 +42,8 @@ func init() {
 	}{
 		{"policy_unsupported", 400, "This version takes no policy. Every call of a tool is a question to the person."},
 		{"run_active", 409, "The run is at work. Stop it first."},
+		{"run_ended", 409, "The run has ended. A message opens it again."},
+		{"ask_answered", 409, "This question has an answer already, or its time is over."},
 		{"tools_unavailable", 502, "A server of tools that the run names does not answer, or its tools cannot be used."},
 		{"not_ready", 503, "An administrator has to choose a model for the service first, and its window must be large enough."},
 	} {
@@ -89,6 +91,11 @@ func (s *Service) Register(rt *authz.Router) {
 	rt.Handle("GET /sleipnir/v1/runs/{id}/events", s.events, may("read"))
 	rt.Handle("GET /sleipnir/v1/runs/{id}/events/follow", s.follow, may("read"))
 	rt.Handle("GET /sleipnir/v1/runs/{id}/blobs/{sha256}", s.blob, may("read"))
+	rt.Handle("POST /sleipnir/v1/runs/{id}/messages", s.message, may("control"), httpx.Idempotent())
+	rt.Handle("POST /sleipnir/v1/runs/{id}/interrupt", s.signal(log.SignalInterrupt), may("control"))
+	rt.Handle("POST /sleipnir/v1/runs/{id}/stop", s.signal(log.SignalStop), may("control"))
+	rt.Handle("GET /sleipnir/v1/runs/{id}/asks", s.asks, may("answer"))
+	rt.Handle("POST /sleipnir/v1/runs/{id}/asks/{ask}/answer", s.answer, may("answer"))
 	rt.Handle("DELETE /sleipnir/v1/runs/{id}", s.remove, may("delete"))
 }
 
@@ -191,10 +198,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	if err := s.Table.Open(ctx, id); err != nil {
 		return err
 	}
-	// Without the message a worker finds the run by itself, only later.
-	if err := s.Queue.Publish(ctx, Wake, queue.Actor{}, map[string]string{"run": id}); err != nil {
-		logx.Event(ctx, "run.wake_not_sent", logx.ErrorKind("queue"))
-	}
+	s.wake(ctx, id)
 	run, err := s.Table.Get(ctx, id, owner)
 	if err != nil {
 		return err
