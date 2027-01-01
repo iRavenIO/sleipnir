@@ -8,7 +8,7 @@ paths:
   /sleipnir/v1/runs:
     post:
       operationId: createRun
-      summary: Makes a run and hands it to a worker (sleipnir.run.create; every signed-in user).
+      summary: Makes a run and hands it to a worker (sleipnir.run.create; every signed-in user; a key with sleipnir.run for its client).
       description: "The task and the instructions go into the log of the run and nowhere else. Errors: 400 invalid_request, policy_unsupported; 403 forbidden for a key, which has no token of the user from which the run could get its credential, and for an application without the scope huginn.call; 409 idempotency_conflict; 502 tools_unavailable; 503 not_ready, credential_unavailable, store_unavailable, key_service_unavailable."
       parameters:
         - name: Idempotency-Key
@@ -32,10 +32,12 @@ paths:
                   uniqueItems: true
                   items: { type: string }
                   description: "Names of MCP servers out of the setting sleipnir.tools.servers."
+                model: { type: string, maxLength: 200, description: "For a run of a client, which has to name it. For a user's run the settings name the model." }
+                ceiling_credits: { type: integer, format: int64, minimum: 1, description: "The most that a run of a client may cost. Such a run has to have one, and a user's run may not." }
                 limits:
                   type: object
                   additionalProperties: false
-                  description: "Each can only be lower than that of the service, which holds where one is missing."
+                  description: "Each can only be lower than that of the service, which holds where one is missing. A run of a client has to name all three."
                   properties:
                     turns: { type: integer, minimum: 1, description: "For each message of the person." }
                     minutes: { type: integer, minimum: 1, description: "Of running time, for the whole run." }
@@ -49,10 +51,11 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
     get:
       operationId: listRuns
-      summary: The caller's runs, the newest first (sleipnir.run.read; every signed-in user for their own).
+      summary: The caller's runs, the newest first (sleipnir.run.read; every signed-in user for their own; a key with sleipnir.run for its client).
       parameters:
         - { name: cursor, in: query, schema: { type: string }, description: "next_cursor of the page before" }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: owner_kind, in: query, schema: { type: string, enum: [user, client] }, description: "client gives a person with sleipnir.run.read_all the runs of all clients, and is 403 for another person." }
       responses:
         "200":
           description: a page of runs
@@ -71,7 +74,7 @@ paths:
       - { name: id, in: path, required: true, schema: { type: string } }
     get:
       operationId: getRun
-      summary: One run of the caller (sleipnir.run.read; every signed-in user for their own).
+      summary: One run of the caller (sleipnir.run.read; every signed-in user for their own; a key with sleipnir.run for its client; sleipnir.run.read_all for the runs of clients).
       description: "Another user's run is 404 not_found."
       responses:
         "200":
@@ -82,7 +85,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteRun
-      summary: Removes a run of the caller with its log (sleipnir.run.delete; every signed-in user for their own).
+      summary: Removes a run of the caller with its log (sleipnir.run.delete; every signed-in user for their own; sleipnir.run.read_all for the runs of clients).
       description: "After an error it can be sent again. Errors: 404 not_found; 409 run_active while a worker holds the run."
       responses:
         "204":
@@ -94,7 +97,7 @@ paths:
       - $ref: "#/components/parameters/After"
     get:
       operationId: listRunEvents
-      summary: The entries of the log of a run, from a number on (sleipnir.run.read; every signed-in user for their own runs).
+      summary: The entries of the log of a run, from a number on (sleipnir.run.read; every signed-in user for their own runs; sleipnir.run.read_all for the runs of clients).
       description: "An entry stands here as it stands in the log. Longer texts are named by the SHA-256 of a blob. Errors: 404 not_found."
       responses:
         "200":
@@ -116,7 +119,7 @@ paths:
       - { name: Last-Event-ID, in: header, schema: { type: string }, description: "the same as after, as a browser sends it" }
     get:
       operationId: followRun
-      summary: The same entries as a stream, and then each new one (sleipnir.run.read; every signed-in user for their own runs).
+      summary: The same entries as a stream, and then each new one (sleipnir.run.read; every signed-in user for their own runs; sleipnir.run.read_all for the runs of clients).
       description: >-
         Server-sent events. `entry` holds {"type":"entry","entry":{...}} and has the number of the entry as its id. `ask`
         holds a question that waits, as the route asks gives it, with "type":"ask". `delta` holds
@@ -177,7 +180,7 @@ paths:
     parameters: [{ $ref: "#/components/parameters/Run" }]
     post:
       operationId: stopRun
-      summary: Ends the run with the cause person (sleipnir.run.control; every signed-in user for their own runs).
+      summary: Ends the run with the cause person (sleipnir.run.control; every signed-in user for their own runs; a key with sleipnir.run for its client; sleipnir.run.read_all for the runs of clients).
       description: "Only a message that comes later opens it again. Errors: 404 not_found; 409 run_ended."
       responses:
         "204":
@@ -230,7 +233,7 @@ paths:
       - { name: sha256, in: path, required: true, schema: { type: string, pattern: "^[0-9a-f]{64}$" } }
     get:
       operationId: getRunBlob
-      summary: A text that an entry names (sleipnir.run.read; every signed-in user for their own runs).
+      summary: A text that an entry names (sleipnir.run.read; every signed-in user for their own runs; sleipnir.run.read_all for the runs of clients).
       description: "Errors: 404 not_found."
       responses:
         "200":
@@ -274,9 +277,12 @@ components:
     Run:
       type: object
       additionalProperties: false
-      required: [id, state, cause, counts, created_at, updated_at, ended_at]
+      required: [id, owner_kind, owner_id, ceiling_credits, state, cause, counts, created_at, updated_at, ended_at]
       properties:
         id: { type: string }
+        owner_kind: { type: string, enum: [user, client] }
+        owner_id: { type: string, description: "The user, or the client of the key that made the run." }
+        ceiling_credits: { type: [integer, "null"], format: int64, description: "The most that a run of a client may cost; null for a user's run." }
         state: { type: string, enum: [queued, running, waiting, ended] }
         cause: { type: [string, "null"], description: "Why the run ended or waits. A run that waits with the cause credential may call no model any more: a message of its user opens it again." }
         counts:

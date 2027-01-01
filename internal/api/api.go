@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/iRavenIO/odin/pkg/authz"
-	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/logx"
@@ -91,30 +90,25 @@ type Credentials interface {
 	End(ctx context.Context, run string) error
 }
 
-// Register adds the routes. A user holds every permission for the user's own runs. A key needs the permission as a scope,
-// and has to name the user.
+// Register adds the routes. A user holds every permission for the user's own runs. A key with the scope of a permission has to
+// name the user. A key with ScopeClient makes, reads and stops the runs of its client, and reads no content.
 func (s *Service) Register(rt *authz.Router) {
 	may := func(what string) authz.Rule { return authz.Rule{Permission: "sleipnir.run." + what, AllowUser: true} }
-	rt.Handle("POST /sleipnir/v1/runs", s.create, may("create"), httpx.Idempotent())
-	rt.Handle("GET /sleipnir/v1/runs", s.list, may("read"))
-	rt.Handle("GET /sleipnir/v1/runs/{id}", s.get, may("read"))
+	client := func(what string) authz.Rule {
+		return authz.Rule{Permission: ScopeClient, AllowUser: true, UserScope: "sleipnir.run." + what}
+	}
+	rt.Handle("POST /sleipnir/v1/runs", s.create, client("create"), httpx.Idempotent())
+	rt.Handle("GET /sleipnir/v1/runs", s.list, client("read"))
+	rt.Handle("GET /sleipnir/v1/runs/{id}", s.get, client("read"))
 	rt.Handle("GET /sleipnir/v1/runs/{id}/events", s.events, may("read"))
 	rt.Handle("GET /sleipnir/v1/runs/{id}/events/follow", s.follow, may("read"))
 	rt.Handle("GET /sleipnir/v1/runs/{id}/blobs/{sha256}", s.blob, may("read"))
 	rt.Handle("POST /sleipnir/v1/runs/{id}/messages", s.message, may("control"), httpx.Idempotent())
 	rt.Handle("POST /sleipnir/v1/runs/{id}/interrupt", s.signal(log.SignalInterrupt), may("control"))
-	rt.Handle("POST /sleipnir/v1/runs/{id}/stop", s.signal(log.SignalStop), may("control"))
+	rt.Handle("POST /sleipnir/v1/runs/{id}/stop", s.signal(log.SignalStop), client("control"))
 	rt.Handle("GET /sleipnir/v1/runs/{id}/asks", s.asks, may("answer"))
 	rt.Handle("POST /sleipnir/v1/runs/{id}/asks/{ask}/answer", s.answer, may("answer"))
 	rt.Handle("DELETE /sleipnir/v1/runs/{id}", s.remove, may("delete"))
-}
-
-// user is the person whose runs the request is about.
-func user(r *http.Request) (string, error) {
-	if id := credential.From(r.Context()).User; id != "" {
-		return id, nil
-	}
-	return "", errs.New("forbidden")
 }
 
 // runID gives the id in the address. What is no id is no run.
@@ -154,11 +148,12 @@ func (l limits) within(most log.Limits) (log.Limits, string) {
 
 func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	owner, err := user(r)
+	owner, err := ownerOf(r, "create")
 	if err != nil {
 		return err
 	}
 	var in struct {
+		ofClient
 		Task         string          `json:"task"`
 		Instructions string          `json:"instructions"`
 		Tools        []string        `json:"tools"`
@@ -186,6 +181,9 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	if wrong != "" {
 		return httpx.Invalid(wrong)
 	}
+	if wrong = in.ofClient.wrong(owner.client, in.Instructions, in.Limits); wrong != "" {
+		return httpx.Invalid(wrong)
+	}
 	servers := map[string]string{}
 	for _, name := range in.Tools {
 		address, known := def.Servers[name]
@@ -194,14 +192,19 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 		}
 		servers[name] = address
 	}
-	id, sealedKey, err := s.row(ctx, owner)
+	id, sealedKey, err := s.row(ctx, owner, in.Ceiling)
 	if err != nil {
 		return err
 	}
-	if err := s.credential(r, id); err != nil {
+	c := loop.Create{Run: id, Model: def.Model, Door: def.Door, Window: def.Window, Task: in.Task, Limits: lower, Person: !owner.client}
+	if owner.client {
+		// The window in the settings is that of their model.
+		if in.Model != def.Model {
+			c.Model, c.Window = in.Model, 0
+		}
+	} else if err := s.credential(r, id); err != nil {
 		return err
 	}
-	c := loop.Create{Run: id, Model: def.Model, Door: def.Door, Window: def.Window, Task: in.Task, Limits: lower, Person: true}
 	if in.Instructions != "" {
 		c.System = []string{in.Instructions}
 	}
@@ -212,7 +215,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.wake(ctx, id)
-	run, err := s.Table.Get(ctx, id, owner)
+	run, err := s.Table.Get(ctx, id, owner.id)
 	if err != nil {
 		return err
 	}
@@ -221,16 +224,21 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 
 // row gives the id of the run that this request makes, and its sealed data key. It is the run of an earlier try of the
 // same request if that one broke off.
-func (s *Service) row(ctx context.Context, owner string) (id, sealedKey string, err error) {
+func (s *Service) row(ctx context.Context, owner owner, ceiling int64) (id, sealedKey string, err error) {
 	if id, found := once.Found(ctx); found {
-		sealedKey, err = s.Table.Key(ctx, id, owner)
+		sealedKey, err = s.Table.Key(ctx, id, owner.id)
 		return id, sealedKey, err
 	}
 	id = log.NewRunID()
 	if sealedKey, err = s.Logs.NewKey(ctx, id); err != nil {
 		return "", "", err
 	}
-	if err = s.Table.Make(ctx, id, owner, sealedKey); once.TakenOver(err) {
+	if owner.client {
+		err = s.Table.MakeForClient(ctx, id, owner.id, sealedKey, ceiling)
+	} else {
+		err = s.Table.Make(ctx, id, owner.id, sealedKey)
+	}
+	if once.TakenOver(err) {
 		err = httpx.InProgress()
 	}
 	return id, sealedKey, err
@@ -278,15 +286,26 @@ func show(r runs.Run) map[string]any {
 	if r.Cause != "" {
 		cause = r.Cause
 	}
-	return map[string]any{"id": r.ID, "state": r.State, "cause": cause,
+	var ceiling any
+	if r.OwnerKind == runs.OwnerClient {
+		ceiling = r.Ceiling
+	}
+	return map[string]any{"id": r.ID, "owner_kind": r.OwnerKind, "owner_id": r.Owner, "ceiling_credits": ceiling, "state": r.State, "cause": cause,
 		"counts":     map[string]int64{"turns": r.Turns, "model_calls": r.ModelCalls, "tool_calls": r.ToolUses},
 		"created_at": at(r.CreatedAt), "updated_at": at(r.UpdatedAt), "ended_at": at(r.EndedAt)}
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) error {
-	owner, err := user(r)
+	owner, err := ownerOf(r, "read")
 	if err != nil {
 		return err
+	}
+	kind := r.URL.Query().Get("owner_kind")
+	switch {
+	case kind != "" && kind != runs.OwnerUser && kind != runs.OwnerClient:
+		return httpx.Invalid("owner_kind")
+	case kind == runs.OwnerClient && !owner.client && !readsAll(r):
+		return errs.New("forbidden")
 	}
 	page, err := httpx.ReadPage(r)
 	if err != nil {
@@ -298,7 +317,13 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) error {
 			return httpx.Invalid("cursor")
 		}
 	}
-	found, err := s.Table.List(r.Context(), owner, before, page.Limit+1)
+	var found []runs.Run
+	switch {
+	case kind == runs.OwnerClient && !owner.client:
+		found, err = s.Table.ListOfClients(r.Context(), before, page.Limit+1)
+	case kind != runs.OwnerUser || !owner.client: // a client has no runs of a user
+		found, err = s.Table.List(r.Context(), owner.id, before, page.Limit+1)
+	}
 	if err != nil {
 		return err
 	}
@@ -315,15 +340,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request) error {
-	owner, err := user(r)
-	if err != nil {
-		return err
-	}
-	id, err := runID(r)
-	if err != nil {
-		return err
-	}
-	run, err := s.Table.Get(r.Context(), id, owner)
+	run, err := s.find(r, "read", true)
 	if err != nil {
 		return err
 	}
@@ -331,7 +348,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Service) remove(w http.ResponseWriter, r *http.Request) error {
-	owner, err := user(r)
+	owner, err := ownerOf(r, "delete")
 	if err != nil {
 		return err
 	}
@@ -339,7 +356,15 @@ func (s *Service) remove(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Table.BeginRemoval(r.Context(), id, owner); errors.Is(err, runs.ErrActive) {
+	of := owner.id
+	if readsAll(r) {
+		if run, err := s.Table.GetOfClient(r.Context(), id); err == nil {
+			of = run.Owner
+		} else if !errs.Is(err, "not_found") {
+			return err
+		}
+	}
+	if err := s.Table.BeginRemoval(r.Context(), id, of); errors.Is(err, runs.ErrActive) {
 		return errs.New("run_active")
 	} else if err != nil {
 		return err

@@ -185,7 +185,7 @@ func (w *world) wholeWay(t *testing.T) {
 	t.Cleanup(heimdall.Close)
 	must(t, heimdall.Publish(t.Context(), service.UserDeleted, queue.Actor{}, map[string]string{"user": s.user}))
 	s.until(t, 60*time.Second, "nothing is left of the user", func() bool {
-		rows := w.query(t, fmt.Sprintf("SELECT id FROM sleipnir_runs WHERE user_id = '%s'", s.user))
+		rows := w.query(t, fmt.Sprintf("SELECT id FROM sleipnir_runs WHERE owner_id = '%s'", s.user))
 		return len(rows) == 0 && len(s.names(t, id)) == 0 && len(s.names(t, busy)) == 0
 	})
 	for _, run := range []string{id, busy} {

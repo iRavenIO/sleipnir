@@ -55,7 +55,7 @@ func (t *Table) Take(ctx context.Context, id, holder string) (got Taken, ok bool
 	}
 	// Not the number of rows, as in Open.
 	var restored, seq int64
-	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT user_id, data_key, told, told_seq," +
+	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT owner_id, data_key, told, told_seq," +
 		" COALESCE((SELECT restored_at FROM sleipnir_restored WHERE tenant_id = r.tenant_id), 0)" +
 		" FROM sleipnir_runs r WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ?",
 		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &got.Told, &seq, &restored)
@@ -142,7 +142,7 @@ const untoldFor = 10 * time.Second
 
 // Untold gives such runs, the oldest first.
 func (t *Table) Untold(ctx context.Context, limit int) (out []Untold, err error) {
-	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, user_id, data_key, untold, told_seq FROM sleipnir_runs" +
+	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, owner_id, data_key, untold, told_seq FROM sleipnir_runs" +
 		" WHERE tenant_id = ? AND phase = ? AND untold <> '' AND updated_at <= ? ORDER BY updated_at LIMIT ?",
 		Args: []any{t.Tenant, open, t.now() - untoldFor.Milliseconds(), limit}})
 	if err != nil {

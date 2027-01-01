@@ -27,15 +27,22 @@ const (
 	beingRemoved = "being_removed"
 )
 
+// The kinds of owners.
+const (
+	OwnerUser   = "user"
+	OwnerClient = "client"
+)
+
 // makeIn is how long a create may take. A row that is older and not open comes from one that broke off.
 const makeIn = time.Hour
 
 // Run is a row.
 type Run struct {
-	ID, User, State, Cause      string
-	Turns, ModelCalls, ToolUses int64
-	CreatedAt, UpdatedAt        time.Time
-	EndedAt                     time.Time // zero while the run has not ended
+	ID, Owner, OwnerKind, State, Cause string
+	Turns, ModelCalls, ToolUses        int64
+	Ceiling                            int64 // in credits: what a run of a client may cost, and 0 for that of a user
+	CreatedAt, UpdatedAt               time.Time
+	EndedAt                            time.Time // zero while the run has not ended
 }
 
 // Table is the table of the runs of one tenant.
@@ -47,13 +54,22 @@ type Table struct {
 
 func (t *Table) now() int64 { return t.Clock.Now().UnixMilli() }
 
-// Make writes the row of a run whose log does not exist yet. Nobody sees it before Open. The keeper of the log (Last)
-// knows the run from here on.
+// Make writes the row of a run of a user whose log does not exist yet. Nobody sees it before Open. The keeper of the log
+// (Last) knows the run from here on.
 func (t *Table) Make(ctx context.Context, id, user, sealedKey string) error {
+	return t.make(ctx, id, OwnerUser, user, sealedKey, 0)
+}
+
+// MakeForClient is Make for the client of a key. ceiling is the most that the run may cost, in credits.
+func (t *Table) MakeForClient(ctx context.Context, id, client, sealedKey string, ceiling int64) error {
+	return t.make(ctx, id, OwnerClient, client, sealedKey, ceiling)
+}
+
+func (t *Table) make(ctx context.Context, id, kind, owner, sealedKey string, ceiling int64) error {
 	now := t.now()
-	insert := rq.Stmt{SQL: "INSERT INTO sleipnir_runs (id, user_id, phase, state, data_key, unsafe_seq, tenant_id, created_at, updated_at)" +
-		" VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT(tenant_id, id) DO NOTHING",
-		Args: []any{id, user, beingMade, Queued, sealedKey, t.Tenant, now, now}}
+	insert := rq.Stmt{SQL: "INSERT INTO sleipnir_runs (id, owner_kind, owner_id, ceiling_credits, phase, state, data_key, unsafe_seq, tenant_id, created_at, updated_at)" +
+		" VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT(tenant_id, id) DO NOTHING",
+		Args: []any{id, kind, owner, ceiling, beingMade, Queued, sealedKey, t.Tenant, now, now}}
 	_, err := t.DB.Exec(ctx, append([]rq.Stmt{insert}, once.Made(ctx, id)...)...)
 	return err
 }
@@ -78,21 +94,21 @@ func (t *Table) phase(ctx context.Context, id string) (phase string, err error) 
 	return phase, err
 }
 
-// Key gives the sealed data key of a run of the user, in whatever phase it is.
-func (t *Table) Key(ctx context.Context, id, user string) (sealed string, err error) {
-	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT data_key FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND user_id = ?",
-		Args: []any{t.Tenant, id, user}}, &sealed)
+// Key gives the sealed data key of a run of this owner, in whatever phase it is.
+func (t *Table) Key(ctx context.Context, id, owner string) (sealed string, err error) {
+	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT data_key FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND owner_id = ?",
+		Args: []any{t.Tenant, id, owner}}, &sealed)
 	return sealed, err
 }
 
-const columns = "id, user_id, state, cause, turns, model_calls, tool_calls, created_at, updated_at, ended_at"
+const columns = "id, owner_id, owner_kind, ceiling_credits, state, cause, turns, model_calls, tool_calls, created_at, updated_at, ended_at"
 
 func (t *Table) read(rows *rq.Rows) ([]Run, error) {
 	out := []Run{}
 	for rows.Next() {
 		var r Run
 		var created, updated, ended int64
-		if err := rows.Scan(&r.ID, &r.User, &r.State, &r.Cause, &r.Turns, &r.ModelCalls, &r.ToolUses, &created, &updated, &ended); err != nil {
+		if err := rows.Scan(&r.ID, &r.Owner, &r.OwnerKind, &r.Ceiling, &r.State, &r.Cause, &r.Turns, &r.ModelCalls, &r.ToolUses, &created, &updated, &ended); err != nil {
 			return nil, err
 		}
 		r.CreatedAt, r.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()
@@ -104,10 +120,19 @@ func (t *Table) read(rows *rq.Rows) ([]Run, error) {
 	return out, nil
 }
 
-// Get gives a run of the user. Another user's run is not_found.
-func (t *Table) Get(ctx context.Context, id, user string) (Run, error) {
-	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT " + columns + " FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND user_id = ? AND phase = ?",
-		Args: []any{t.Tenant, id, user, open}})
+// Get gives a run of this owner. Another owner's run is not_found.
+func (t *Table) Get(ctx context.Context, id, owner string) (Run, error) {
+	return t.one(ctx, id, "owner_id", owner)
+}
+
+// GetOfClient gives a run of any client. The run of a user is not_found.
+func (t *Table) GetOfClient(ctx context.Context, id string) (Run, error) {
+	return t.one(ctx, id, "owner_kind", OwnerClient)
+}
+
+func (t *Table) one(ctx context.Context, id, column, value string) (Run, error) {
+	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT " + columns + " FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND " + column + " = ? AND phase = ?",
+		Args: []any{t.Tenant, id, value, open}})
 	if err != nil {
 		return Run{}, err
 	}
@@ -121,10 +146,19 @@ func (t *Table) Get(ctx context.Context, id, user string) (Run, error) {
 	return found[0], nil
 }
 
-// List gives runs of the user, the newest first, that are older than the run before. Without before it begins at the
+// List gives runs of this owner, the newest first, that are older than the run before. Without before it begins at the
 // newest.
-func (t *Table) List(ctx context.Context, user, before string, limit int) ([]Run, error) {
-	sql, args := "SELECT "+columns+" FROM sleipnir_runs WHERE tenant_id = ? AND user_id = ? AND phase = ?", []any{t.Tenant, user, open}
+func (t *Table) List(ctx context.Context, owner, before string, limit int) ([]Run, error) {
+	return t.list(ctx, "owner_id", owner, before, limit)
+}
+
+// ListOfClients is List for the runs of all clients.
+func (t *Table) ListOfClients(ctx context.Context, before string, limit int) ([]Run, error) {
+	return t.list(ctx, "owner_kind", OwnerClient, before, limit)
+}
+
+func (t *Table) list(ctx context.Context, column, value, before string, limit int) ([]Run, error) {
+	sql, args := "SELECT "+columns+" FROM sleipnir_runs WHERE tenant_id = ? AND "+column+" = ? AND phase = ?", []any{t.Tenant, value, open}
 	if before != "" {
 		sql, args = sql+" AND id < ?", append(args, before)
 	}
@@ -138,7 +172,7 @@ func (t *Table) List(ctx context.Context, user, before string, limit int) ([]Run
 
 // Of gives up to 100 runs of a user by their ids, from the one after the id after, in whatever phase they are.
 func (t *Table) Of(ctx context.Context, user, after string) ([]string, error) {
-	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id FROM sleipnir_runs WHERE tenant_id = ? AND user_id = ? AND id > ? ORDER BY id LIMIT 100",
+	rows, err := t.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id FROM sleipnir_runs WHERE tenant_id = ? AND owner_id = ? AND id > ? ORDER BY id LIMIT 100",
 		Args: []any{t.Tenant, user, after}})
 	if err != nil {
 		return nil, err
@@ -160,17 +194,17 @@ func firsts(rows *rq.Rows) (out []string, err error) {
 // ErrActive says that a worker holds the run.
 var ErrActive = errors.New("the run is at work")
 
-// BeginRemoval takes a run of the user away from everybody. From then on no worker takes it. It can be called again until
+// BeginRemoval takes a run of this owner away from everybody. From then on no worker takes it. It can be called again until
 // Removed.
-func (t *Table) BeginRemoval(ctx context.Context, id, user string) error {
+func (t *Table) BeginRemoval(ctx context.Context, id, owner string) error {
 	if _, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET phase = ?, updated_at = ?" +
-		" WHERE tenant_id = ? AND id = ? AND user_id = ? AND phase = ? AND state <> ?",
-		Args: []any{beingRemoved, t.now(), t.Tenant, id, user, open, Running}}); err != nil {
+		" WHERE tenant_id = ? AND id = ? AND owner_id = ? AND phase = ? AND state <> ?",
+		Args: []any{beingRemoved, t.now(), t.Tenant, id, owner, open, Running}}); err != nil {
 		return err
 	}
 	var phase string
-	if err := t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT phase FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND user_id = ?",
-		Args: []any{t.Tenant, id, user}}, &phase); err != nil {
+	if err := t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT phase FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND owner_id = ?",
+		Args: []any{t.Tenant, id, owner}}, &phase); err != nil {
 		return err
 	}
 	switch phase {

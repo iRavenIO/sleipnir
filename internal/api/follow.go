@@ -42,28 +42,20 @@ type newsOf interface {
 	News(ctx context.Context) ([]log.Entry, error)
 }
 
-// open opens the log of a run of the caller.
-func (s *Service) open(r *http.Request) (run runs.Run, store *objstore.Store, err error) {
-	run, _, store, err = s.openWithKey(r)
+// open opens the log of a run that find gives.
+func (s *Service) open(r *http.Request, what string, clients bool) (run runs.Run, store *objstore.Store, err error) {
+	run, _, store, err = s.openWithKey(r, what, clients)
 	return run, store, err
 }
 
-func (s *Service) openWithKey(r *http.Request) (run runs.Run, key string, store *objstore.Store, err error) {
-	owner, err := user(r)
-	if err != nil {
+func (s *Service) openWithKey(r *http.Request, what string, clients bool) (run runs.Run, key string, store *objstore.Store, err error) {
+	if run, err = s.find(r, what, clients); err != nil {
 		return run, "", nil, err
 	}
-	id, err := runID(r)
-	if err != nil {
+	if key, err = s.Table.Key(r.Context(), run.ID, run.Owner); err != nil {
 		return run, "", nil, err
 	}
-	if run, err = s.Table.Get(r.Context(), id, owner); err != nil {
-		return run, "", nil, err
-	}
-	if key, err = s.Table.Key(r.Context(), id, owner); err != nil {
-		return run, "", nil, err
-	}
-	store, err = s.Logs.Open(r.Context(), id, key)
+	store, err = s.Logs.Open(r.Context(), run.ID, key)
 	return run, key, store, err
 }
 
@@ -89,7 +81,7 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	_, store, err := s.open(r)
+	_, store, err := s.open(r, "read", true)
 	if err != nil {
 		return err
 	}
@@ -118,7 +110,7 @@ func (s *Service) blob(w http.ResponseWriter, r *http.Request) error {
 	if log.CheckDigest(sum) != nil {
 		return errs.New("not_found")
 	}
-	_, store, err := s.open(r)
+	_, store, err := s.open(r, "read", true)
 	if err != nil {
 		return err
 	}
@@ -217,7 +209,7 @@ func (s *Service) follow(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	run, key, store, err := s.openWithKey(r)
+	run, key, store, err := s.openWithKey(r, "read", true)
 	if err != nil {
 		return err
 	}
@@ -245,7 +237,7 @@ func (s *Service) follow(w http.ResponseWriter, r *http.Request) error {
 	// Otherwise the next request on this connection would have the deadline of the last event.
 	defer func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) }()
 	there := func(ctx context.Context) bool {
-		_, err := s.Table.Get(ctx, run.ID, run.User)
+		_, err := s.Table.Get(ctx, run.ID, run.Owner)
 		return !errs.Is(err, "not_found")
 	}
 	_ = s.relay(r.Context(), out, there, store, entries, last, worker) // the answer has begun, so nobody can be told of an error

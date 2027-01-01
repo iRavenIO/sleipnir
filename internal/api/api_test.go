@@ -56,6 +56,11 @@ func TestCreate_Refuses(t *testing.T) {
 	if err := refused(t, def, credential.Caller{Kind: credential.Key, Key: "key_1"}, `{"task":"x"}`); !errs.Is(err, "forbidden") {
 		t.Errorf("a key that names nobody: %v", err)
 	}
+	for _, body := range []string{`{"task":"x","model":"m"}`, `{"task":"x","ceiling_credits":5}`} {
+		if err := refused(t, def, person, body); !errs.Is(err, "invalid_request") {
+			t.Errorf("a person's %s: %v", body, err)
+		}
+	}
 }
 
 func TestLimits_OnlyLower(t *testing.T) {

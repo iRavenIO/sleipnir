@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/logx"
@@ -58,7 +59,7 @@ func (s *Service) message(w http.ResponseWriter, r *http.Request) error {
 	if strings.TrimSpace(in.Text) == "" || len(in.Text) > maxTask {
 		return httpx.Invalid("text")
 	}
-	run, store, err := s.open(r)
+	run, store, err := s.open(r, "control", false)
 	if err != nil {
 		return err
 	}
@@ -87,14 +88,14 @@ func (s *Service) message(w http.ResponseWriter, r *http.Request) error {
 // signal interrupts or stops a run.
 func (s *Service) signal(what log.SignalType) func(http.ResponseWriter, *http.Request) error {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		run, store, err := s.open(r)
+		run, store, err := s.open(r, "control", what == log.SignalStop)
 		if err != nil {
 			return err
 		}
 		if run.State == runs.Ended {
 			return errs.New("run_ended")
 		}
-		if err := s.put(r.Context(), run, store, log.NewItemID(), &log.Signal{Signal: what, Who: run.User}); err != nil {
+		if err := s.put(r.Context(), run, store, log.NewItemID(), &log.Signal{Signal: what, Who: credential.From(r.Context()).User}); err != nil {
 			return err
 		}
 		return httpx.NoContent(w)
@@ -122,7 +123,7 @@ func questions(entries []log.Entry) []question {
 }
 
 func (s *Service) asks(w http.ResponseWriter, r *http.Request) error {
-	_, store, err := s.open(r)
+	_, store, err := s.open(r, "answer", false)
 	if err != nil {
 		return err
 	}
@@ -150,7 +151,7 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) error {
 	if len(in.Words) > maxTask {
 		return httpx.Invalid("words")
 	}
-	run, store, err := s.open(r)
+	run, store, err := s.open(r, "answer", false)
 	if err != nil {
 		return err
 	}
@@ -179,7 +180,7 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) error {
 	}
 	// A question has one place for its answer, so the second of two that come at once finds it taken.
 	item := log.ItemPrefix + strings.TrimPrefix(ask, log.AskPrefix)
-	err = s.put(ctx, run, store, item, &log.Answer{Ask: ask, Verdict: in.Verdict, By: log.ByPerson, Who: run.User, Words: in.Words})
+	err = s.put(ctx, run, store, item, &log.Answer{Ask: ask, Verdict: in.Verdict, By: log.ByPerson, Who: credential.From(r.Context()).User, Words: in.Words})
 	if errors.Is(err, log.ErrConflict) {
 		return errs.New("ask_answered")
 	}

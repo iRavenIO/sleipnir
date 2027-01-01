@@ -132,5 +132,5 @@ func (w *world) credentials(t *testing.T, me string) {
 
 func (w *world) userOf(t *testing.T, run string) string {
 	t.Helper()
-	return fmt.Sprint(w.query(t, "SELECT user_id FROM sleipnir_runs WHERE id = '"+run+"'")[0][0])
+	return fmt.Sprint(w.query(t, "SELECT owner_id FROM sleipnir_runs WHERE id = '"+run+"'")[0][0])
 }

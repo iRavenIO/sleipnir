@@ -60,3 +60,16 @@ func TestEvents(t *testing.T) {
 		}
 	}
 }
+
+// Nobody is asked, so nobody is told.
+func TestTeller_NobodyAtTheScreen(t *testing.T) {
+	one := Teller{Run: "slr_1", User: "kcl_1"}
+	for i, body := range []log.Body{&log.Start{}, &log.Ask{Ask: "ask_1", Tool: "send"}, &log.Answer{Ask: "ask_1", By: log.ByNobody, Verdict: log.VerdictNo}} {
+		if got := one.See(log.Entry{Seq: uint64(i + 1), Body: body}); got != nil {
+			t.Errorf("entry %d gives %v", i+1, got)
+		}
+	}
+	if got := one.See(log.Entry{Seq: 4, Body: &log.End{Result: log.ResultCompleted}}); got == nil || got.Data["owner"] != "kcl_1" {
+		t.Errorf("the end gives %v", got)
+	}
+}
