@@ -62,14 +62,15 @@ func (t *Table) Take(ctx context.Context, id, holder string) (got Taken, ok bool
 		return got, false, err
 	}
 	// Not the number of rows, as in Open.
-	var restored int64
+	var restored, seq int64
 	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT user_id, data_key, told, told_seq," +
 		" COALESCE((SELECT restored_at FROM sleipnir_restored WHERE tenant_id = r.tenant_id), 0)" +
 		" FROM sleipnir_runs r WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ?",
-		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &got.Told, &got.Seq, &restored)
+		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &got.Told, &seq, &restored)
 	if errs.Is(err, "not_found") {
 		return got, false, nil
 	}
+	got.Seq = uint64(seq)
 	if restored > 0 {
 		got.RestoredBefore = time.UnixMilli(restored)
 	}
@@ -152,10 +153,14 @@ func (t *Table) Untold(ctx context.Context, limit int) (out []Untold, err error)
 		return nil, err
 	}
 	for rows.Next() {
-		var u Untold
-		if err := rows.Scan(&u.ID, &u.User, &u.Key, &u.Holder, &u.Seq); err != nil {
+		var (
+			u   Untold
+			seq int64
+		)
+		if err := rows.Scan(&u.ID, &u.User, &u.Key, &u.Holder, &seq); err != nil {
 			return nil, err
 		}
+		u.Seq = uint64(seq)
 		out = append(out, u)
 	}
 	return out, nil
