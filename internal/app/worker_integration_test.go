@@ -122,6 +122,7 @@ func calls(names ...string) standin.Step {
 type scene struct {
 	*world
 	tenant, dir string
+	user        string // whose runs these are
 	model       *standin.Server
 	table       *runs.Table
 	logs        *runs.Logs
@@ -131,7 +132,7 @@ type scene struct {
 
 func (w *world) scene(t *testing.T, steps ...standin.Step) *scene {
 	t.Helper()
-	s := &scene{world: w, tenant: ids.New("tnt"), dir: t.TempDir(), model: standin.New(steps...)}
+	s := &scene{world: w, tenant: ids.New("tnt"), user: ids.New("usr"), dir: t.TempDir(), model: standin.New(steps...)}
 	mux := http.NewServeMux()
 	mux.Handle("/huginn/", http.StripPrefix("/huginn", s.model))
 	server := httptest.NewServer(mux)
@@ -161,7 +162,7 @@ func (s *scene) create(t *testing.T) string {
 	t.Helper()
 	ctx, id := t.Context(), log.NewRunID()
 	key := got(s.logs.NewKey(ctx, id))(t)
-	must(t, s.table.Make(ctx, id, "usr_1", key))
+	must(t, s.table.Make(ctx, id, s.user, key))
 	store := got(s.logs.Open(ctx, id, key))(t)
 	got(loop.Start(ctx, loop.Config{Store: store, Keeper: &log.MemoryKeeper{}, Door: nobody{}, Tools: testTools(s.dir), MaxTokens: 1, Program: "test"},
 		loop.Create{Run: id, Model: "m", Door: "openai_chat", Task: "Go.", Person: true}))(t)
@@ -195,7 +196,7 @@ func (s *scene) worker(t *testing.T, env ...string) *os.Process {
 
 func (s *scene) row(t *testing.T, id string) runs.Run {
 	t.Helper()
-	return got(s.table.Get(t.Context(), id, "usr_1"))(t)
+	return got(s.table.Get(t.Context(), id, s.user))(t)
 }
 
 func (s *scene) until(t *testing.T, within time.Duration, what string, is func() bool) {
@@ -225,7 +226,7 @@ func (s *scene) hold(t *testing.T) func() {
 
 func (s *scene) entries(t *testing.T, id string) []log.Entry {
 	t.Helper()
-	store := got(s.logs.Open(t.Context(), id, got(s.table.Key(t.Context(), id, "usr_1"))(t)))(t)
+	store := got(s.logs.Open(t.Context(), id, got(s.table.Key(t.Context(), id, s.user))(t)))(t)
 	return got(store.Read(t.Context(), 1))(t)
 }
 
@@ -463,6 +464,94 @@ func TestWorkers(t *testing.T) {
 			}
 			db.set(false)
 			s.becomes(t, id, runs.Ended, loop.CauseDone, 30*time.Second)
+		})
+
+		side("what a person sends", func(t *testing.T) {
+			s := w.scene(t, calls("look"), calls("pay"), says(), calls("look"), calls("look"))
+			base := w.service(t, API, append(slices.Clone(w.env), "ODIN_TENANT_ID="+s.tenant))
+			me := w.issuer.Token(t, map[string]any{"sub": s.user, "tid": s.tenant})
+			other := w.issuer.Token(t, map[string]any{"tid": s.tenant})
+			id, free := s.create(t), s.hold(t)
+			path := "/runs/" + id
+			send := func(what, body string, want int, refusal string) map[string]any {
+				t.Helper()
+				status, a := ask(t, base, me, "POST", path+what, body)
+				if status != want || refusal != "" && code(a) != refusal {
+					t.Fatalf("%s: %d %v", what, status, a)
+				}
+				return a
+			}
+			s.worker(t)
+			looked := func(n int) { s.until(t, 20*time.Second, "the call", func() bool { return s.runs("look") == n }) }
+
+			looked(1)
+			send("/messages", `{"text":"`+marker+`"}`, http.StatusAccepted, "")
+			free()
+			s.becomes(t, id, runs.Waiting, "", 20*time.Second)
+			kinds := []log.Kind{}
+			for _, e := range s.entries(t, id) {
+				if k := e.Body.Kind(); k == log.KindUser || k == log.KindToolEnd || k == log.KindAsk {
+					kinds = append(kinds, k)
+				}
+			}
+			if want := []log.Kind{log.KindUser, log.KindToolEnd, log.KindUser, log.KindAsk}; !slices.Equal(kinds, want) {
+				t.Errorf("the message does not stand behind the call: %v", kinds)
+			}
+
+			_, open := ask(t, base, me, "GET", path+"/asks", "")
+			list := open["asks"].([]any)
+			if len(list) != 1 || list[0].(map[string]any)["tool"] != "pay" {
+				t.Fatalf("%v", open)
+			}
+			at := path + "/asks/" + list[0].(map[string]any)["ask"].(string) + "/answer"
+			for _, one := range [][2]string{{"GET", path + "/asks"}, {"POST", at}, {"POST", path + "/messages"}, {"POST", path + "/stop"}, {"POST", path + "/interrupt"}} {
+				body := map[string]string{at: `{"verdict":"yes"}`, path + "/messages": `{"text":"x"}`}[one[1]]
+				if status, a := ask(t, base, other, one[0], one[1], body); status != http.StatusNotFound {
+					t.Errorf("%v of another user: %d %v", one, status, a)
+				}
+			}
+			var both sync.WaitGroup
+			said := make([]int, 2)
+			for i, verdict := range []string{"yes", "no"} {
+				both.Go(func() { said[i], _ = ask(t, base, me, "POST", at, `{"verdict":"`+verdict+`"}`) })
+			}
+			both.Wait()
+			s.becomes(t, id, runs.Ended, loop.CauseDone, 20*time.Second)
+			// As a rule the second one is refused. If the run has taken the first one just before, the log ignores it.
+			counted, paid := 0, 0
+			for _, e := range s.entries(t, id) {
+				if a, ok := e.Body.(*log.Answer); ok && !a.Ignored {
+					if counted++; a.Verdict == log.VerdictYes {
+						paid++
+					}
+				}
+			}
+			for _, status := range said {
+				if status != http.StatusNoContent && status != http.StatusConflict {
+					t.Errorf("an answer got %d", status)
+				}
+			}
+			if counted != 1 || s.runs("pay") != paid {
+				t.Errorf("%d answers count, and it paid %d times, not %d", counted, s.runs("pay"), paid)
+			}
+			send("/stop", "", http.StatusConflict, "run_ended")
+
+			// A message opens the run again. A stop and an interrupt cut the call in flight.
+			for i, signal := range []string{"/stop", "/interrupt"} {
+				s.hold(t)
+				send("/messages", `{"text":"Look again."}`, http.StatusAccepted, "")
+				looked(2 + i)
+				began := time.Now()
+				send(signal, "", http.StatusNoContent, "")
+				s.becomes(t, id, runs.Ended, loop.CausePerson, 10*time.Second)
+				if d := time.Since(began); d > 5*time.Second {
+					t.Errorf("%s took %v", signal, d)
+				}
+			}
+			entries := s.entries(t, id)
+			if open := loop.OpenAsks(entries); len(open) != 0 || len(outcomes(entries)) != 4 {
+				t.Errorf("%v, and %d questions are open", outcomes(entries), len(open))
+			}
 		})
 
 		// The run has sent, and waits for a yes to pay.

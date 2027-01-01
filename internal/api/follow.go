@@ -14,6 +14,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/queue"
 
 	"github.com/iRavenIO/sleipnir/internal/live"
+	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/log/objstore"
 )
@@ -42,22 +43,24 @@ type newsOf interface {
 }
 
 // open opens the log of a run of the caller.
-func (s *Service) open(r *http.Request) (id, owner string, store *objstore.Store, err error) {
-	if owner, err = user(r); err != nil {
-		return "", "", nil, err
+func (s *Service) open(r *http.Request) (run runs.Run, store *objstore.Store, err error) {
+	owner, err := user(r)
+	if err != nil {
+		return run, nil, err
 	}
-	if id, err = runID(r); err != nil {
-		return "", "", nil, err
+	id, err := runID(r)
+	if err != nil {
+		return run, nil, err
 	}
-	if _, err = s.Table.Get(r.Context(), id, owner); err != nil {
-		return "", "", nil, err
+	if run, err = s.Table.Get(r.Context(), id, owner); err != nil {
+		return run, nil, err
 	}
 	key, err := s.Table.Key(r.Context(), id, owner)
 	if err != nil {
-		return "", "", nil, err
+		return run, nil, err
 	}
 	store, err = s.Logs.Open(r.Context(), id, key)
-	return id, owner, store, err
+	return run, store, err
 }
 
 // after reads from which number on the caller wants the entries. A client that comes again names the last one it has in
@@ -82,7 +85,7 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	_, _, store, err := s.open(r)
+	_, store, err := s.open(r)
 	if err != nil {
 		return err
 	}
@@ -111,7 +114,7 @@ func (s *Service) blob(w http.ResponseWriter, r *http.Request) error {
 	if log.CheckDigest(sum) != nil {
 		return errs.New("not_found")
 	}
-	_, _, store, err := s.open(r)
+	_, store, err := s.open(r)
 	if err != nil {
 		return err
 	}
@@ -176,13 +179,13 @@ func (s *Service) follow(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	id, owner, store, err := s.open(r)
+	run, store, err := s.open(r)
 	if err != nil {
 		return err
 	}
 	// The client is heard of before the log is read, so that nothing falls in between.
 	news := make(chan live.News, 1)
-	leave, err := s.Live.SubscribePlain(live.Subject(id), func(m queue.Message) {
+	leave, err := s.Live.SubscribePlain(live.Subject(run.ID), func(m queue.Message) {
 		var n live.News
 		if json.Unmarshal(m.Data, &n) != nil {
 			return
@@ -214,7 +217,7 @@ func (s *Service) follow(w http.ResponseWriter, r *http.Request) error {
 	// Otherwise the next request on this connection would have the deadline of the last event.
 	defer func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) }()
 	there := func(ctx context.Context) bool {
-		_, err := s.Table.Get(ctx, id, owner)
+		_, err := s.Table.Get(ctx, run.ID, run.User)
 		return !errs.Is(err, "not_found")
 	}
 	_ = s.relay(r.Context(), out, there, store, entries, last, news) // the answer has begun, so nobody can be told of an error
@@ -242,6 +245,15 @@ func (s *Service) relay(ctx context.Context, out *stream, there func(context.Con
 			last = e.Seq
 			if out.behind {
 				return out.gap(last)
+			}
+		}
+		// A question that came and went meanwhile needs no answer.
+		for _, q := range questions(entries) {
+			if err := out.event("ask", "", struct {
+				Type string `json:"type"`
+				question
+			}{"ask", q}); err != nil {
+				return err
 			}
 		}
 		select {

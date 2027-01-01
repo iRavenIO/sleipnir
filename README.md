@@ -173,7 +173,7 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 
 ## The service
 
-`sleipnir api` is the part of Odin that makes runs for a portal and shows them. `sleipnir work` takes the runs and goes on with them until they end or wait for a person. Nobody can answer a question over the service yet: that comes with [issue 18](https://github.com/iRavenIO/sleipnir/issues/18), and until then a question gets a no when its time is over.
+`sleipnir api` is the part of Odin that makes runs for a portal and shows them. `sleipnir work` takes the runs and goes on with them until they end or wait for a person.
 
 | Route | Does |
 |---|---|
@@ -183,6 +183,10 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 | `DELETE /sleipnir/v1/runs/{id}` | Removes the run with its log. A run at work is refused with `run_active` |
 | `GET /sleipnir/v1/runs/{id}/events?after=` | The entries of the log behind a number, 200 at a time |
 | `GET /sleipnir/v1/runs/{id}/events/follow?after=` | The same as a stream, and then each new entry |
+| `POST /sleipnir/v1/runs/{id}/messages` | A message. It steers a run at work, and opens one that has ended |
+| `POST /sleipnir/v1/runs/{id}/interrupt`, `/stop` | Ends the step in flight; ends the run |
+| `GET /sleipnir/v1/runs/{id}/asks` | The questions that wait for an answer |
+| `POST /sleipnir/v1/runs/{id}/asks/{ask}/answer` | `yes`, `yes_for_this_run` or `no`. The first answer counts |
 | `GET /sleipnir/v1/runs/{id}/blobs/{sha256}` | A longer text that an entry names |
 
 [`openapi.yaml`](openapi.yaml) describes each of them.
@@ -197,13 +201,16 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 
 The stream sends server-sent events. An `entry` has its number in the log as its id, so a browser that lost the connection goes on where it was. What it sends comes from the log alone, so a client that comes late gets everything.
 
+An event `ask` holds a question that waits for an answer.
+
 An event `gap` ends the stream: `{"type":"gap","after":12}`. Ask again with that number. It comes when the client took longer than 30 seconds for one event, when another worker took the run, when the service ends, and after 10 minutes, so that a client shows its token again. A slow client never holds up the run.
 
 ### The workers
 
 - **Any number of copies can run.** Each takes the runs that wait, up to `sleipnir.work.max_runs`. It hears of a new run at once, and looks by itself every 10 seconds, so a lost message costs no more than that.
 - **A run has one holder**, by a lease of 30 seconds in the cache. When a worker dies, another one goes on with its runs after that time. When two believe that they hold one run, the log refuses the second, and it stops.
-- **A run that waits for a person holds no worker.**
+- **A run that waits for a person holds no worker.** The answer gives it to the next free one.
+- **A stop reaches the holder at once**, by the same message that names a new run. Should the message get lost, the holder finds it within 2 seconds.
 - **A worker that is stopped gives its runs back**, and the next one goes on at once.
 
 | Away | What happens |

@@ -27,6 +27,8 @@ const (
 	leaseLife  = 30 * time.Second
 	renewEvery = 10 * time.Second
 	lookEvery  = 10 * time.Second
+	// inboxEvery is how often a holder looks for what a person has sent, should no message name the run.
+	inboxEvery = 2 * time.Second
 	// tryFor is how long a holder tries again when a store is away, before it gives the run up.
 	tryFor = 5 * time.Minute
 	// restFor is how long a run rests after it was given up.
@@ -43,7 +45,7 @@ type Table interface {
 	Due(ctx context.Context, limit int) ([]string, error)
 	Begun(ctx context.Context, after string, limit int) ([]string, error)
 	Take(ctx context.Context, id, holder string) (runs.Taken, bool, error)
-	Settle(ctx context.Context, id, holder string, o runs.Outcome) error
+	Settle(ctx context.Context, id, holder string, told int64, o runs.Outcome) (more int64, err error)
 }
 
 // Queue hears of runs and tells of them. *queue.Conn is one.
@@ -245,21 +247,28 @@ func (w *Worker) hold(ctx context.Context, id string, h *hold, got runs.Taken) {
 	held, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	w.work.Go(func() { w.renew(held, id, h, stop) })
+	w.work.Go(func() {
+		for pause(held, inboxEvery) {
+			h.look()
+		}
+	})
 
 	var failing time.Time
 	for {
 		began := time.Now()
 		out, err := w.goOn(held, id, h, got)
 		if err == nil {
-			w.settle(held, id, h, out)
-			return
+			if got.Told = w.settle(held, id, h, got.Told, out); got.Told == 0 {
+				return
+			}
+			continue // a person has sent something in the last moment
 		}
 		if errors.Is(context.Cause(held), errLost) || errors.Is(err, log.ErrConflict) {
 			logx.Event(ctx, "run.held_by_another", logx.ID(id))
 			return
 		}
 		if ctx.Err() != nil {
-			w.settle(held, id, h, runs.Outcome{State: runs.Queued})
+			w.settle(held, id, h, got.Told, runs.Outcome{State: runs.Queued})
 			return
 		}
 		// What ran for a while before it failed is a new failure.
@@ -268,7 +277,7 @@ func (w *Worker) hold(ctx context.Context, id string, h *hold, got runs.Taken) {
 		}
 		if time.Since(failing) >= tryFor {
 			logx.Event(ctx, "run.given_up", logx.ID(id))
-			w.settle(held, id, h, runs.Outcome{State: runs.Queued, Due: time.Now().Add(restFor)})
+			w.settle(held, id, h, got.Told, runs.Outcome{State: runs.Queued, Due: time.Now().Add(restFor)})
 			return
 		}
 		logx.Event(ctx, "run.broke_off", logx.ID(id), logx.ErrorKind("store"))
@@ -277,21 +286,25 @@ func (w *Worker) hold(ctx context.Context, id string, h *hold, got runs.Taken) {
 }
 
 // settle writes how the run is left, and tries until it stands. When the worker stops, it tries for a moment only: whoever
-// takes the run next finds the same in the log.
-func (w *Worker) settle(held context.Context, id string, h *hold, o runs.Outcome) {
+// takes the run next finds the same in the log. It gives a number if the run is not left: see runs.Table.Settle.
+func (w *Worker) settle(held context.Context, id string, h *hold, told int64, o runs.Outcome) (more int64) {
 	for held.Err() == nil {
-		if w.Table.Settle(held, id, h.name, o) == nil {
-			return
+		more, err := w.Table.Settle(held, id, h.name, told, o)
+		if err == nil {
+			return more
 		}
 		logx.Event(held, "run.state_not_written", logx.ID(id), logx.ErrorKind("database"))
 		pause(held, 5*time.Second)
 	}
 	if errors.Is(context.Cause(held), errLost) {
-		return
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(held), leaveIn)
 	defer cancel()
-	_ = w.Table.Settle(ctx, id, h.name, o)
+	if more, _ = w.Table.Settle(ctx, id, h.name, told, o); more > 0 {
+		_, _ = w.Table.Settle(ctx, id, h.name, more, runs.Outcome{State: runs.Queued})
+	}
+	return 0
 }
 
 // goOn takes the run up from its log and gives how it is left. An error says that it has not come to an end and does not

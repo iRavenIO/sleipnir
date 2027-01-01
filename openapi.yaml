@@ -118,7 +118,8 @@ paths:
       operationId: followRun
       summary: The same entries as a stream, and then each new one (sleipnir.run.read; every signed-in user for their own runs).
       description: >-
-        Server-sent events. `entry` holds {"type":"entry","entry":{...}} and has the number of the entry as its id. `gap`
+        Server-sent events. `entry` holds {"type":"entry","entry":{...}} and has the number of the entry as its id. `ask`
+        holds a question that waits, as the route asks gives it, with "type":"ask". `gap`
         holds {"type":"gap","after":n}: the stream ends, and what comes behind entry n is found with a new request. It comes
         when the client is too slow, when another worker takes the run, when the service ends, and after 10 minutes.
         Errors: 404 not_found.
@@ -128,6 +129,97 @@ paths:
           content:
             text/event-stream:
               schema: { type: string }
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}/messages:
+    parameters: [{ $ref: "#/components/parameters/Run" }]
+    post:
+      operationId: sendMessage
+      summary: A message to the model (sleipnir.run.control; every signed-in user for their own runs).
+      description: >-
+        A run at work reads it before its next question to the model, never between a call and its result. A run that has ended
+        goes on. Send an Idempotency-Key, so that a repeat is one message. Errors: 400 invalid_request; 404 not_found.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 262144 }
+      responses:
+        "202":
+          description: the message waits
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id]
+                properties:
+                  id: { type: string, description: the entry of the message names it as item }
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}/interrupt:
+    parameters: [{ $ref: "#/components/parameters/Run" }]
+    post:
+      operationId: interruptRun
+      summary: Ends the step in flight (sleipnir.run.control; every signed-in user for their own runs).
+      description: "If a message waits, the run goes on with it at once. If not, it ends with the cause person. Errors: 404 not_found; 409 run_ended."
+      responses:
+        "204":
+          description: the signal waits
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}/stop:
+    parameters: [{ $ref: "#/components/parameters/Run" }]
+    post:
+      operationId: stopRun
+      summary: Ends the run with the cause person (sleipnir.run.control; every signed-in user for their own runs).
+      description: "Only a message that comes later opens it again. Errors: 404 not_found; 409 run_ended."
+      responses:
+        "204":
+          description: the signal waits
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}/asks:
+    parameters: [{ $ref: "#/components/parameters/Run" }]
+    get:
+      operationId: listAsks
+      summary: The questions of a run that wait for an answer (sleipnir.run.answer; every signed-in user for their own runs).
+      description: "Errors: 404 not_found."
+      responses:
+        "200":
+          description: the open questions
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [asks]
+                properties:
+                  asks: { type: array, items: { $ref: "#/components/schemas/Ask" } }
+        "default": { $ref: "#/components/responses/Error" }
+  /sleipnir/v1/runs/{id}/asks/{ask}/answer:
+    parameters:
+      - $ref: "#/components/parameters/Run"
+      - { name: ask, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: answerAsk
+      summary: The answer to a question (sleipnir.run.answer; every signed-in user for their own runs).
+      description: "The first answer counts. Errors: 400 invalid_request; 404 not_found; 409 ask_answered."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: ["yes", yes_for_this_run, "no"] }
+                words: { type: string, maxLength: 262144, description: for the model }
+      responses:
+        "204":
+          description: the answer waits for the run
         "default": { $ref: "#/components/responses/Error" }
   /sleipnir/v1/runs/{id}/blobs/{sha256}:
     parameters:
@@ -155,6 +247,16 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    Ask:
+      type: object
+      additionalProperties: false
+      required: [ask, tool, touches, args, until]
+      properties:
+        ask: { type: string }
+        tool: { type: string, description: "the tool that is called, or ask for a question of the model itself" }
+        touches: { type: string, description: one sentence about the call }
+        args: { type: string, description: the arguments as JSON }
+        until: { type: string, format: date-time, description: when the answer becomes no }
     Entry:
       type: object
       description: One line of the log.

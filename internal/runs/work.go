@@ -45,6 +45,8 @@ func (t *Table) Begun(ctx context.Context, after string, limit int) ([]string, e
 // Taken is what a worker needs of a run that it took.
 type Taken struct {
 	User, Key string
+	// Told is how often a person had sent something when the run was taken.
+	Told int64
 	// RestoredBefore is the time that an administrator gave with Restored.
 	RestoredBefore time.Time
 }
@@ -59,10 +61,10 @@ func (t *Table) Take(ctx context.Context, id, holder string) (got Taken, ok bool
 	}
 	// Not the number of rows, as in Open.
 	var restored int64
-	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT user_id, data_key," +
+	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT user_id, data_key, told," +
 		" COALESCE((SELECT restored_at FROM sleipnir_restored WHERE tenant_id = r.tenant_id), 0)" +
 		" FROM sleipnir_runs r WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ?",
-		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &restored)
+		Args: []any{t.Tenant, id, open, Running, holder}}, &got.User, &got.Key, &got.Told, &restored)
 	if errs.Is(err, "not_found") {
 		return got, false, nil
 	}
@@ -81,7 +83,10 @@ type Outcome struct {
 }
 
 // Settle writes the outcome, if the run still belongs to the holder. It can be called again after an error.
-func (t *Table) Settle(ctx context.Context, id, holder string, o Outcome) error {
+//
+// A run that ends or waits is not left when a person has sent something since the holder knew of told. Then more is the
+// new number, and the holder has to look again.
+func (t *Table) Settle(ctx context.Context, id, holder string, told int64, o Outcome) (more int64, err error) {
 	now := t.now()
 	var due, ended int64
 	if !o.Due.IsZero() {
@@ -91,10 +96,39 @@ func (t *Table) Settle(ctx context.Context, id, holder string, o Outcome) error 
 		ended = now
 	}
 	// A run that was given back before its log could be read has no counts to tell.
-	_, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = ?, due_at = ?, ended_at = ?, updated_at = ?, holder = ''," +
+	if _, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = ?, due_at = ?, ended_at = ?, updated_at = ?, holder = ''," +
 		" turns = MAX(turns, ?), model_calls = MAX(model_calls, ?), tool_calls = MAX(tool_calls, ?)" +
-		" WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ?",
-		Args: []any{o.State, o.Cause, due, ended, now, o.Turns, o.ModelCalls, o.ToolUses, t.Tenant, id, open, Running, holder}})
+		" WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ? AND (told = ? OR ? = ?)",
+		Args: []any{o.State, o.Cause, due, ended, now, o.Turns, o.ModelCalls, o.ToolUses, t.Tenant, id, open, Running, holder,
+			told, o.State, Queued}}); err != nil {
+		return 0, err
+	}
+	err = t.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT told FROM sleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ? AND holder = ?",
+		Args: []any{t.Tenant, id, Running, holder}}, &more)
+	if errs.Is(err, "not_found") {
+		return 0, nil
+	}
+	return more, err
+}
+
+// Tell notes that something waits in the inbox of a run. A run that has ended goes back to the workers, and so does one
+// that waits for an answer if answered is set.
+func (t *Table) Tell(ctx context.Context, id string, answered bool) error {
+	waiting := Ended
+	if answered {
+		waiting = Waiting
+	}
+	_, err := t.DB.Exec(ctx,
+		rq.Stmt{SQL: "UPDATE sleipnir_runs SET told = told + 1 WHERE tenant_id = ? AND id = ? AND phase = ?", Args: []any{t.Tenant, id, open}},
+		rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = '', due_at = 0, ended_at = 0, updated_at = ?" +
+			" WHERE tenant_id = ? AND id = ? AND phase = ? AND state IN (?, ?)", Args: []any{Queued, t.now(), t.Tenant, id, open, Ended, waiting}})
+	if err != nil {
+		return err
+	}
+	phase, err := t.phase(ctx, id)
+	if err == nil && phase != open {
+		return errs.New("not_found")
+	}
 	return err
 }
 
