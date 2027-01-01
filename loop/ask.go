@@ -40,9 +40,13 @@ func (r *Run) permit(ctx context.Context, others *sync.WaitGroup, ref log.CallRe
 	if v.Decision == policy.Deny {
 		return v.why, nil
 	}
+	denied, touch, err := r.beforeTool(ctx, b.Tool, b.Args)
+	if denied != "" || err != nil {
+		return denied, err
+	}
 	ask, at, answer := r.question(ref)
 	content := b.Tool == tool.AskName
-	if ask == nil && !content && (v.Decision == policy.Allow || r.standing(b.Tool, v)) {
+	if ask == nil && !content && touch == "" && (v.Decision == policy.Allow || r.standing(b.Tool, v)) {
 		return "", nil
 	}
 	// The person reads what this program says about the call, also when the question stands in the log already.
@@ -58,6 +62,7 @@ func (r *Run) permit(ctx context.Context, others *sync.WaitGroup, ref log.CallRe
 		if v.marked {
 			now.Touches = touchMarked + now.Touches
 		}
+		now.Touches = touch + now.Touches
 	}
 	if ask != nil && isAskFor(ask, b) {
 		now.Ask, ask = ask.Ask, now

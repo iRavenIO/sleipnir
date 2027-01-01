@@ -99,7 +99,7 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 	shown := &shownStore{Store: store, show: out}
 	d.store = shown
 	cfg := loop.Config{
-		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: append(root.Tools(), host.Tools(s.host, caller.ask)...), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
+		Store: shown, Keeper: keeper, Door: model, Doors: s.newDoor, Tools: append(root.Tools(), host.Tools(s.host, caller.ask)...), Points: caller.points(s.points), Policy: s.policy, Program: version, MaxTokens: s.maxTokens,
 		Asker: func(ask log.Ask, until time.Time) {
 			d.ask(ask, until)
 			out.ask(ask, until)

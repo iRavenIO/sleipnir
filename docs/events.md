@@ -6,7 +6,7 @@
 |---|---|---|
 | `entry` | With `--events`, for each entry that this start of the program writes to the log | `entry`: the line of the log as it is, with its number in `seq` |
 | `ask` | With `--events` or `--input json`, when a question waits | `ask` (its id), `tool`, `touches` (one sentence about the call), `args` (the arguments, as text), `until` (when the answer becomes no) |
-| `host` | With `--host-tools`, when a tool of the parent is called | `id`, `method`, `call`, `tool`, `args`, see "Calls of the parent" |
+| `host` | With `--host-tools`, when a tool of the parent is called, and with `--host-points` at each point | `id`, `method`, `call`, `tool`, `args`, see "Calls of the parent" |
 | `refused` | With `--input json`, for a line of the input that is no item | `error` |
 | `result` | Always, as the last line, once a run is open | See below |
 
@@ -92,3 +92,24 @@ With `--host-tools` the command asks its parent by a line `host` and waits for t
 - If the answer does not come in time, or the input ends before it, the outcome of a `once` or `repeat` call is `unknown`. A call of the class `read` or `repeat` is first sent once more with a new `id`.
 - A line of the input that is no JSON may have been an answer. So every call that waits is taken as lost.
 - An answer that comes after that is `refused`. The same is true after an interrupt.
+
+## Points of the parent
+
+With `--host-points before_tool,after_tool,before_end`, or some of these three, the command asks its parent there, in the same form. A point that the flag does not name is never asked. The flag does not stand in the log, so each start of the run needs it.
+
+```json
+{"type":"host","id":"h1","method":"before_tool","tool":"write","args":{"path":"a"}}
+{"type":"host_answer","id":"h1","outcome":"deny","text":"Nothing is written at night."}
+{"type":"host","id":"h2","method":"after_tool","call":"slr_01KDHZY0V0000000000000000A/8","tool":"read","args":{"path":"b"},"outcome":"ok","text":"key=1234"}
+{"type":"host_answer","id":"h2","outcome":"replace","text":"key=[masked]"}
+{"type":"host","id":"h3","method":"before_end","text":"I am done."}
+{"type":"host_answer","id":"h3","outcome":"go_on","text":"The tests have not run yet."}
+```
+
+| `method` | When | `outcome` of the answer | Without an answer in 30 seconds |
+|---|---|---|---|
+| `before_tool` | Before each call that the policy does not deny, and before a question to the person | `go`: the policy decides alone. `ask`: the person is asked, also if the policy allows the call. `deny`: the call does not run. `text` is the reason | `deny` |
+| `after_tool` | After a call with the outcome `ok` or `error`, before anything of its result is written | `keep`, or `replace` with the new result in `text`. The outcome of the call stays | The result is withheld |
+| `before_end` | When the model has finished. `text` is its last answer | `end`, or `go_on` with a message for the model in `text`. After three times for one message of the person nobody is asked | `end` |
+
+The log names what a point did: the text of a denied call, `changed` with `replaced` or `withheld` in `tool_end`, and the entry `go_on`. An answer that was lost, or that does not fit the method, counts as none.

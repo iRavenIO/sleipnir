@@ -39,7 +39,9 @@ The state of a run is one file that only grows. Each line is one entry:
 | `ask`, `answer` | A question to the person; the answer |
 | `signal` | An interrupt or a stop |
 | `mark` | Text from outside has entered the run |
-| `retry`, `withhold`, `compact` | The next requests are built in another way: another form, results left out, a summary in place of old entries |
+| `retry`, `withhold`, `compact` | The next requests are built in another way: another form, results left out, a summary or a note in place of old entries |
+| `model` | The run goes on with another model |
+| `go_on` | The model had finished, and the program that holds the run wants more |
 | `resume` | The run was taken up again |
 | `end` | How the run ended, and why |
 
@@ -229,6 +231,16 @@ The policy decides about each call by the name of the tool, in this order:
 | `agent.mcp.read` | The policy answers for it, but the loop has no tool yet that needs it |
 
 The policy is not kept in the log. Whoever takes a run up gives it anew, and a rule that denies wins over a yes in the log. With `ResumeOptions.Anew` no yes in the log counts at all; that is for a log that lies where others can write.
+
+### Points of the program that holds the run
+
+Some rules are no list of names: run the tests when files were changed, or change nothing at night. So the program that holds the run can have a say at three points. With the command it is the parent, by `--host-points` ([the form of the lines](docs/events.md#points-of-the-parent)). In Go they are the interfaces of `loop.Points`.
+
+- **Before a tool** it lets the policy decide alone, wants a question to the person, or denies the call.
+- **After a tool** it can put another text in the place of a result, for example without a secret. Nothing of the first text is written, neither in the log nor in a blob.
+- **Before the end** it can send the model on with a message, three times at most for each message of the person. The limits of the run hold.
+
+A point is only ever stricter than the policy. It cannot allow what the policy denies, lift a question, or change the arguments of a call. If no answer comes in 30 seconds, the call is denied, the result is withheld, or the run ends.
 
 ### A question to the person
 

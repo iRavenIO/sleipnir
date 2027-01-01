@@ -121,7 +121,15 @@ func (r *Run) steps(ctx context.Context) error {
 			return err
 		}
 		if err := r.next(); err != nil {
-			return err
+			if must := (*endError)(nil); !errors.As(err, &must) || must.cause != CauseDone {
+				return err
+			}
+			if more, failed := r.beforeEnd(ctx); failed != nil {
+				return failed
+			} else if !more {
+				return err
+			}
+			continue // a message may have come, and the limits are asked again
 		}
 		req, err := r.request(ctx)
 		if err != nil {
@@ -147,6 +155,10 @@ func (r *Run) next() error {
 			return r.mayAsk()
 		case *log.Compact:
 			if body.Reset {
+				return r.mayAsk()
+			}
+		case *log.GoOn:
+			if !body.NoAnswer {
 				return r.mayAsk()
 			}
 		case *log.Signal:
@@ -501,7 +513,7 @@ func (r *Run) runCall(ctx context.Context, t knownTool, seq uint64, start *log.T
 		return
 	}
 	outcome, result := r.try(ctx, t, r.callOf(seq, start, args))
-	_ = r.over(ctx, seq, t.Name(), outcome, result)
+	_ = r.over(ctx, seq, t.Name(), args, outcome, result)
 }
 
 func (r *Run) callOf(seq uint64, start *log.ToolStart, args string) tool.Call {
@@ -509,7 +521,7 @@ func (r *Run) callOf(seq uint64, start *log.ToolStart, args string) tool.Call {
 }
 
 // over writes what a call came to.
-func (r *Run) over(ctx context.Context, seq uint64, name string, outcome log.Outcome, result tool.Result) error {
+func (r *Run) over(ctx context.Context, seq uint64, name, args string, outcome log.Outcome, result tool.Result) error {
 	end := &log.ToolEnd{Start: seq, Outcome: outcome}
 	// The mark comes first, so no crash leaves the result without it.
 	if result.Outside {
@@ -517,7 +529,7 @@ func (r *Run) over(ctx context.Context, seq uint64, name string, outcome log.Out
 			return err
 		}
 	}
-	if err := r.setText(ctx, end, result.Text); err != nil {
+	if err := r.afterTool(ctx, end, fmt.Sprintf("%s/%d", r.id, seq), name, args, result.Text); err != nil {
 		r.fail(err)
 		return err
 	}
@@ -535,9 +547,9 @@ func (r *Run) settle(ctx context.Context, t knownTool, start startedCall, args s
 	how, result := tell(ctx, teller, r.callOf(start.seq, start.body, args))
 	switch how {
 	case cameBack:
-		return r.over(ctx, start.seq, t.Name(), log.OutcomeOK, result)
+		return r.over(ctx, start.seq, t.Name(), args, log.OutcomeOK, result)
 	case hasFailed:
-		return r.over(ctx, start.seq, t.Name(), log.OutcomeError, result)
+		return r.over(ctx, start.seq, t.Name(), args, log.OutcomeError, result)
 	}
 	return r.lose(ctx, start)
 }
