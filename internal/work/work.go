@@ -215,6 +215,9 @@ func (w *Worker) take(ctx context.Context, id string) bool {
 		return err == nil // without the cache nobody can take anything
 	}
 	got, ok, err := w.Table.Take(ctx, id, h.name)
+	if err != nil && ctx.Err() == nil {
+		logx.Event(ctx, "run.not_taken", logx.ID(id), logx.ErrorKind("database"))
+	}
 	if err != nil || !ok {
 		w.release(ctx, id, h)
 		drop()
