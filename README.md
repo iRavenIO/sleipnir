@@ -2,7 +2,7 @@
 
 The runtime of Odin: it will run the loop of an agent. It asks a model, runs the tools that the model names, gives the results back, and goes on until the work ends or a limit stops it.
 
-**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. It works with files in a folder. The command `sleipnir run` is one run in one process. The rest of this page says what Sleipnir is going to do.
+**It is being built.** These parts are here: the log of a run (the Go package `log`), three ways to a model (the package `door`), and a loop that takes a turn (the package `loop`). The loop has limits, goes on after a crash and makes a long run shorter. It follows a policy and asks a person. It works with files in a folder. The command `sleipnir run` is one run in one process. `sleipnir api` makes runs for a portal, which no worker takes yet. The rest of this page says what Sleipnir is going to do.
 
 ## What it will do
 
@@ -170,6 +170,37 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 - **A call is sent once.** If the answer is lost, its outcome is `unknown`, also after a status such as 502. Only a tool of the class `read` is tried once more.
 - **Every result marks the run**, see "Text from outside".
 - **No sign-in.** The client holds no secret and does no OAuth, and it reaches only public addresses.
+
+## The service
+
+`sleipnir api` is the part of Odin that makes runs for a portal and shows them. A run is made and waits. **No worker takes it yet**: that comes with [issue 15](https://github.com/iRavenIO/sleipnir/issues/15).
+
+| Route | Does |
+|---|---|
+| `POST /sleipnir/v1/runs` | Makes a run from a `task`, with `instructions`, `tools` (names of MCP servers) and `limits` if you like. The same `Idempotency-Key` makes one run |
+| `GET /sleipnir/v1/runs` | The caller's runs, the newest first |
+| `GET /sleipnir/v1/runs/{id}` | One run: its state, its cause and its counts |
+| `DELETE /sleipnir/v1/runs/{id}` | Removes the run with its log. A run at work is refused with `run_active` |
+
+[`openapi.yaml`](openapi.yaml) describes each of them.
+
+- **A user sees only their own runs.** Another user's run is `404`.
+- **A policy is refused** with `policy_unsupported`, and never passed over. Every tool call of a run is a question to the person, until the service can take a policy.
+- **Limits only go down.** One above that of the service is refused.
+- **The task stands in the log and nowhere else**: in no column, no line of the service and no message. Each run has a key of its own, which the key service seals. Whoever has only the object store reads nothing.
+- **What breaks off is finished.** The same request sent again goes on with the run that it made. A create that nobody repeats is removed after an hour, and a removal is carried on every 10 minutes.
+
+### Start it
+
+It needs the stores of Odin and reads from the environment: `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_SLEIPNIR_DB_URL`, `ODIN_CACHE_URL`, `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL` and `ODIN_KEYSERVICE_ROLE`. Run `sleipnir migrate` first, and again with each new version. Requests come in at port 8080. Port 8081 is for the installation: `/readyz`, `/healthz` and `/metrics`.
+
+An administrator then chooses a model in Odin's settings. Until then a create is refused with `not_ready`.
+
+| Setting | Holds | Without it |
+|---|---|---|
+| `sleipnir.model.name`, `.door`, `.window` | the model, its interface, and how many tokens it can hold | no run is made |
+| `sleipnir.tools.servers` | the MCP servers that a run may name, each with its address | a run has no tool but the built-in ones |
+| `sleipnir.limits.turns`, `.minutes`, `.model_calls` | the most that a run can have | 50, 30 and 300 |
 
 ## From the log to a request
 
@@ -470,7 +501,7 @@ make check
 make test
 ```
 
-Both need nothing else. A workflow of its own feeds the reader with chance input: `go test -run '^$' -fuzz FuzzReader -fuzztime 60s -fuzzminimizetime 1x ./log`, and the same with `FuzzEntry`.
+Both need nothing else. `make itest` tries the service on the development stack of Odin. It looks for a clone of [`odin`](https://github.com/iRavenIO/odin) beside this folder, whose stack runs (`odin/dev/up.sh`), and skips the test without one. A workflow of its own feeds the reader with chance input: `go test -run '^$' -fuzz FuzzReader -fuzztime 60s -fuzzminimizetime 1x ./log`, and the same with `FuzzEntry`.
 
 ## Part of Odin
 

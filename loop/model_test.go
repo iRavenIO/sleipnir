@@ -148,7 +148,7 @@ func TestAChangeThatMayNotBe(t *testing.T) {
 	for name, to := range map[string]*log.Model{
 		"a model that the policy does not name": {Model: "large"},
 		"a door that the program does not have": {Model: "m", Door: "openai_chat"},
-		"a window that is too small":            {Model: "m", Window: minWindow - 1},
+		"a window that is too small":            {Model: "m", Window: MinWindow - 1},
 	} {
 		w := newWorld(t, []fake.Step{done, done})
 		w.run(CauseDone)
@@ -197,7 +197,7 @@ func TestAChangeToASmallerWindow(t *testing.T) {
 	if w.kinds(log.KindCompact) != 0 || send.Runs() != 6 {
 		t.Fatalf("%d compactions, %d letters", w.kinds(log.KindCompact), send.Runs())
 	}
-	w.put(&log.Model{Model: "tiny", Window: minWindow})
+	w.put(&log.Model{Model: "tiny", Window: MinWindow})
 	w.send("Go on.")
 	w.run(CauseDone)
 	if n := w.kinds(log.KindCompact); n != 1 {
@@ -205,7 +205,7 @@ func TestAChangeToASmallerWindow(t *testing.T) {
 	}
 	calls := w.model.Calls()
 	for _, c := range calls[len(calls)-2:] {
-		if c.Options.Model != "tiny" || !asksSummary(&c.Request) && tokens(&c.Request, nil) > minWindow-minReserve {
+		if c.Options.Model != "tiny" || !asksSummary(&c.Request) && tokens(&c.Request, nil) > MinWindow-minReserve {
 			t.Errorf("%s was asked with %d tokens", c.Options.Model, tokens(&c.Request, nil))
 		}
 	}
