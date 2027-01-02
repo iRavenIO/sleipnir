@@ -103,6 +103,8 @@ func TestClients(t *testing.T) {
 	got(s.Table.Settle(t.Context(), formed, "test", taken.Told, runs.Outcome{State: runs.Ended, Cause: "done", Handed: "form", Value: value, Tries: 2}))(t)
 	if _, a := w.ask(t, key, "GET", "/runs/"+formed, ""); fmt.Sprint(a["result"]) != "map[form:map[sum:3] outcome:form tries:2]" {
 		t.Errorf("the key reads the result %v", a["result"])
+	} else if fmt.Sprint(a["read"]) != "map[level:stranger]" {
+		t.Errorf("a run with the text of an event has read %v", a["read"])
 	}
 	must(t, s.Table.Tell(t.Context(), formed, false))
 	if _, a := w.ask(t, key, "GET", "/runs/"+formed, ""); a["result"] != nil {
