@@ -110,6 +110,12 @@ func (r *Run) steps(ctx context.Context) error {
 				}
 				err = r.closeCalls(ctx, last, textStopped)
 			default:
+				if out := r.wayOut(last.body); out >= 0 {
+					if err := r.onlyOut(ctx, last, out); err != nil {
+						return err
+					}
+					last = lastAnswer(r.entries)
+				}
 				err = r.runCalls(ctx, last)
 			}
 			if err != nil {
@@ -125,9 +131,18 @@ func (r *Run) steps(ctx context.Context) error {
 		if err := r.markOutside(ctx); err != nil {
 			return err
 		}
+		if err := r.formEnd(); err != nil {
+			return err
+		}
 		if err := r.next(); err != nil {
 			if must := (*endError)(nil); !errors.As(err, &must) || must.cause != CauseDone {
 				return err
+			}
+			if r.form != nil {
+				if err := r.noForm(ctx); err != nil {
+					return err
+				}
+				continue
 			}
 			if more, failed := r.beforeEnd(ctx); failed != nil {
 				return failed

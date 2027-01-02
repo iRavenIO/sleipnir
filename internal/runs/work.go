@@ -81,6 +81,9 @@ type Outcome struct {
 	// Due is when a worker may take the run again. Zero is at once.
 	Due                         time.Time
 	Turns, ModelCalls, ToolUses int
+	// Handed is what a run with a form has handed in: form or cannot. Value is the digest of it.
+	Handed, Value string
+	Tries         int
 }
 
 // Settle writes the outcome, if the run still belongs to the holder. It can be called again after an error.
@@ -98,9 +101,9 @@ func (t *Table) Settle(ctx context.Context, id, holder string, told int64, o Out
 	}
 	// A run that was given back before its log could be read has no counts to tell.
 	if _, err := t.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = ?, due_at = ?, ended_at = ?, updated_at = ?, holder = '', untold = holder," +
-		" turns = MAX(turns, ?), model_calls = MAX(model_calls, ?), tool_calls = MAX(tool_calls, ?)" +
+		" outcome = ?, outcome_blob = ?, tries = ?, turns = MAX(turns, ?), model_calls = MAX(model_calls, ?), tool_calls = MAX(tool_calls, ?)" +
 		" WHERE tenant_id = ? AND id = ? AND phase = ? AND state = ? AND holder = ? AND (told = ? OR ? = ?)",
-		Args: []any{o.State, o.Cause, due, ended, now, o.Turns, o.ModelCalls, o.ToolUses, t.Tenant, id, open, Running, holder,
+		Args: []any{o.State, o.Cause, due, ended, now, o.Handed, o.Value, o.Tries, o.Turns, o.ModelCalls, o.ToolUses, t.Tenant, id, open, Running, holder,
 			told, o.State, Queued}}); err != nil {
 		return 0, err
 	}
@@ -121,7 +124,7 @@ func (t *Table) Tell(ctx context.Context, id string, answered bool) error {
 	}
 	_, err := t.DB.Exec(ctx,
 		rq.Stmt{SQL: "UPDATE sleipnir_runs SET told = told + 1 WHERE tenant_id = ? AND id = ? AND phase = ?", Args: []any{t.Tenant, id, open}},
-		rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = '', due_at = 0, ended_at = 0, updated_at = ?" +
+		rq.Stmt{SQL: "UPDATE sleipnir_runs SET state = ?, cause = '', due_at = 0, ended_at = 0, outcome = '', outcome_blob = '', tries = 0, updated_at = ?" +
 			" WHERE tenant_id = ? AND id = ? AND phase = ? AND (state IN (?, ?) OR state = ? AND cause = ?)",
 			Args: []any{Queued, t.now(), t.Tenant, id, open, Ended, waiting, Waiting, CauseCredential}})
 	if err != nil {

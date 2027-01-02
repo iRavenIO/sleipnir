@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/iRavenIO/odin/pkg/credential"
@@ -83,6 +84,25 @@ func TestCreate_ForAClient(t *testing.T) {
 		var e *errs.Error
 		if !errors.As(err, &e) || fmt.Sprint(e.Details["field"]) != field {
 			t.Errorf("a person with %s: %v", field, err)
+		}
+	}
+}
+
+func TestCreate_WithAForm(t *testing.T) {
+	def := Defaults{Model: "m", Door: "openai_chat", Limits: log.Limits{Turns: 20, Minutes: 10, ModelCalls: 100}, Servers: map[string]string{"s": "https://s.test"}}
+	person := credential.Caller{Kind: credential.User, User: "usr_1"}
+	const form = `"form":{"type":"object"}`
+	for name, c := range map[string]struct{ rest, field string }{
+		"no schema":               {`"form":{"type":"strange"}`, "form"},
+		"a schema at a distance":  {`"form":{"type":"object","$ref":"https://s.test/a.json"}`, "form"},
+		"long facts":              {form + `,"facts":"` + strings.Repeat("x", maxFacts) + `"`, "facts"},
+		"only a form, and none":   {`"only_form":true`, "only_form"},
+		"only a form, and a tool": {form + `,"only_form":true,"tools":["s"]`, "tools"},
+	} {
+		err := refused(t, def, person, `{"task":"x",`+c.rest+`}`)
+		var e *errs.Error
+		if !errors.As(err, &e) || fmt.Sprint(e.Details["field"]) != c.field {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

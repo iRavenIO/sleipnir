@@ -14,10 +14,10 @@ func Current(entries []log.Entry) log.Model {
 	for _, e := range entries {
 		switch body := e.Body.(type) {
 		case *log.Start:
-			now = log.Model{Model: body.Model, Door: body.Door, Window: body.Window}
+			now = log.Model{Model: body.Model, Door: body.Door, Window: body.Window, HoldsSchema: body.HoldsSchema}
 		case *log.Model:
 			if !body.Ignored {
-				now = log.Model{Model: body.Model, Door: body.Door, Window: body.Window}
+				now = log.Model{Model: body.Model, Door: body.Door, Window: body.Window, HoldsSchema: body.HoldsSchema}
 			}
 		}
 	}
@@ -39,7 +39,8 @@ func (r *Run) change(ctx context.Context, to *log.Model) error {
 	if to.Window == 0 {
 		to.Window = r.now.Window
 	}
-	next := log.Model{Model: to.Model, Door: to.Door, Window: to.Window}
+	to.HoldsSchema = to.HoldsSchema || to.Model == r.now.Model && r.now.HoldsSchema
+	next := log.Model{Model: to.Model, Door: to.Door, Window: to.Window, HoldsSchema: to.HoldsSchema}
 	if next == r.now {
 		return nil
 	}

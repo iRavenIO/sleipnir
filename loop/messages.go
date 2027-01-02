@@ -47,7 +47,11 @@ const (
 // changed. So an entry that changes what stands before takes away the thinking behind the change that is older than
 // itself. What comes later is bound to the new form and stays.
 func Messages(ctx context.Context, entries []log.Entry, blobs Blobs) (*door.Request, error) {
-	return messages(ctx, entries, blobs, uint64(len(entries)), shapeWhole)
+	req, err := messages(ctx, entries, blobs, uint64(len(entries)), shapeWhole)
+	if err != nil {
+		return nil, err
+	}
+	return req, askInForm(ctx, req, entries, blobs)
 }
 
 // messages builds a request from the entries up to the number to. What later entries say about these holds all the same.
@@ -74,6 +78,16 @@ func messages(ctx context.Context, entries []log.Entry, blobs Blobs, to uint64, 
 		return nil, err
 	}
 	b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: "This run began on " + entries[0].At.UTC().Format("2006-01-02") + " (UTC)."})
+	if start.Form != "" {
+		b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: textForm})
+	}
+	if start.Facts != "" {
+		facts, err := blobs.GetBlob(ctx, start.Facts, 0, -1)
+		if err != nil {
+			return nil, err
+		}
+		b.add(door.RoleUser, door.Block{Type: door.BlockText, Text: factsHead + "\n" + string(facts)})
+	}
 	for _, e := range entries[1:max(to, 1)] {
 		if err := b.entry(entries, e); err != nil {
 			return nil, fmt.Errorf("%w: entry %d: %w", ErrLog, e.Seq, err)

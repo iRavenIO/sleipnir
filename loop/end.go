@@ -26,6 +26,7 @@ const (
 	CauseOlderCopy        = "older_copy"
 	CausePolicy           = "policy"
 	CauseGuard            = "guard"
+	CauseFormNotMet       = "form_not_met"
 )
 
 var ends = map[string]log.End{
@@ -46,8 +47,9 @@ var ends = map[string]log.End{
 	CauseResumeLoop:       {Result: log.ResultFailed, Sentence: "The program stopped three times at the same step. Send a message to try it again."},
 	CauseOlderCopy: {Result: log.ResultFailed, Sentence: "This is an older copy of the run. A step that may have changed something was made after it and is not in it. " +
 		"Send a message to go on with this copy."},
-	CausePolicy: {Result: log.ResultFailed, Sentence: "The policy forbids something that this run needs."},
-	CauseGuard:  {Result: log.ResultFailed, Sentence: "A guard refused what was sent to the model."},
+	CausePolicy:     {Result: log.ResultFailed, Sentence: "The policy forbids something that this run needs."},
+	CauseFormNotMet: {Result: log.ResultFailed, Sentence: "What the model handed in did not fit the form three times."},
+	CauseGuard:      {Result: log.ResultFailed, Sentence: "A guard refused what was sent to the model."},
 }
 
 const textEnded = "This call was not run, because the run ended first."
@@ -67,6 +69,9 @@ func (r *Run) end(ctx context.Context, cause, unstarted string) error {
 	}
 	end := ends[cause]
 	end.Cause = cause
+	if err := r.handed(ctx, &end); err != nil {
+		return err
+	}
 	_, err := r.append(ctx, &end)
 	return err
 }

@@ -82,12 +82,22 @@ type messagesMessage struct {
 	Content []any `json:"content"`
 }
 
+type messagesOutput struct {
+	Format messagesFormat `json:"format"`
+}
+
+type messagesFormat struct {
+	Type   string         `json:"type"`
+	Schema jsontext.Value `json:"schema"`
+}
+
 type messagesRequest struct {
 	Model     string            `json:"model"`
 	MaxTokens int               `json:"max_tokens"`
 	Stream    bool              `json:"stream"`
 	System    []messagesText    `json:"system,omitempty"`
 	Tools     []messagesTool    `json:"tools,omitempty"`
+	Output    *messagesOutput   `json:"output_config,omitempty"`
 	Messages  []messagesMessage `json:"messages"`
 }
 
@@ -110,6 +120,9 @@ func messagesBody(req *Request, opt Options) ([]byte, error) {
 	out := messagesRequest{Model: opt.Model, MaxTokens: opt.MaxTokens, Stream: true}
 	for i, t := range req.Tools {
 		out.Tools = append(out.Tools, messagesTool{t.Name, t.Description, t.Schema, cache(Mark{Part: PartTools, Index: i})})
+	}
+	if len(req.Form) > 0 {
+		out.Output = &messagesOutput{messagesFormat{jsonSchema, req.Form}}
 	}
 	if req.System1 != "" {
 		out.System = append(out.System, messagesText{Type: "text", Text: req.System1})

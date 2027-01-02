@@ -105,6 +105,14 @@ type Start struct {
 	Tags map[string]string `json:"tags,omitzero"`
 	// Marked says that the task itself comes from a stranger.
 	Marked bool `json:"marked,omitzero"`
+	// Form is the digest of the JSON schema that the result has to fit. Without it the run ends with an answer.
+	Form string `json:"form,omitzero"`
+	// Facts is the digest of a JSON text that stands before the task.
+	Facts string `json:"facts,omitzero"`
+	// OnlyForm says that the run has no tool but the two ways out.
+	OnlyForm bool `json:"only_form,omitzero"`
+	// HoldsSchema says that the model can hold a JSON schema for its answer.
+	HoldsSchema bool `json:"holds_schema,omitzero"`
 }
 
 // Origin is why a program started a run. Only its id is ever judged.
@@ -140,6 +148,11 @@ func (*Start) Kind() Kind { return KindStart }
 
 func (b *Start) check(uint64) error {
 	digests := slices.Concat([]string{b.System1}, b.System2, b.Policies)
+	for _, d := range []string{b.Form, b.Facts} {
+		if d != "" {
+			digests = append(digests, d)
+		}
+	}
 	for _, t := range slices.Concat(b.Tools, b.Hidden) {
 		if err := need("tools.name", t.Name); err != nil {
 			return err
@@ -636,6 +649,8 @@ type Model struct {
 	Tokens int `json:"tokens,omitzero"`
 	// Ignored marks a change that the policy or the program does not allow. The run goes on with the old model.
 	Ignored bool `json:"ignored,omitzero"`
+	// HoldsSchema says that the model can hold a JSON schema for its answer.
+	HoldsSchema bool `json:"holds_schema,omitzero"`
 }
 
 func (*Model) Kind() Kind { return KindModel }
@@ -718,13 +733,28 @@ type End struct {
 	Result   Result `json:"result"`
 	Cause    string `json:"cause"`
 	Sentence string `json:"sentence"`
+	// Outcome is form or cannot for a run that has handed something in, and Value the digest of it.
+	Outcome string `json:"outcome,omitzero"`
+	Value   string `json:"value,omitzero"`
+	// Tries is how often the run has tried to hand something in.
+	Tries int `json:"tries,omitzero"`
 }
+
+// The outcomes of a run with a form.
+const (
+	OutcomeForm   = "form"
+	OutcomeCannot = "cannot"
+)
 
 func (*End) Kind() Kind { return KindEnd }
 
 func (b *End) check(uint64) error {
-	return first(oneOf("result", b.Result, ResultCompleted, ResultFailed, ResultStopped),
-		need("cause", b.Cause), need("sentence", b.Sentence))
+	err := first(oneOf("result", b.Result, ResultCompleted, ResultFailed, ResultStopped),
+		need("cause", b.Cause), need("sentence", b.Sentence), oneOf("outcome", b.Outcome, "", OutcomeForm, OutcomeCannot))
+	if err == nil && b.Outcome != "" {
+		err = checkDigest(b.Value)
+	}
+	return err
 }
 
 // first gives the first error of a list.
