@@ -123,7 +123,7 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 	if len(old) == 0 {
 		r, err = loop.Start(ctx, cfg, loop.Create{
 			Run: s.run, Model: s.model, Door: s.door, System: s.system, Task: s.task, Limits: s.limits, Window: s.window,
-			Person: hasPerson || s.leave, Policies: s.policies,
+			Person: hasPerson || s.leave, Policies: s.policies, Form: s.form, Facts: s.facts,
 		})
 	} else {
 		// A person wrote the message, also when nobody is there to answer a question.
@@ -137,10 +137,18 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 		return 0, err
 	}
 	d.look, d.leave = r.Look, r.Leave
+	finish := func(end *log.End, err error) int {
+		value, wrongValue := handedIn(context.WithoutCancel(ctx), store, r.Entries(), end)
+		if wrongValue != nil {
+			_, _ = fmt.Fprintf(std.errs, "sleipnir run: %s\n", plain(wrongValue.Error()))
+			err = errors.Join(err, wrongValue)
+		}
+		return out.result(s.run, r.Entries(), end, value, err)
+	}
 
 	if end := r.Ended(); end != nil && end.Cause == loop.CauseOlderCopy && !endedSo(old) {
 		// Whoever wrote the message did not know that this is an older copy. So it is not taken for a yes to it.
-		return out.result(s.run, r.Entries(), end, nil), nil
+		return finish(end, nil), nil
 	}
 	if s.answer != nil {
 		if err := d.put(s.answer); err != nil {
@@ -194,7 +202,7 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 		} else if waits != nil {
 			err = waits
 		}
-		return out.result(s.run, r.Entries(), end, err), nil
+		return finish(end, err), nil
 	}
 }
 
@@ -302,7 +310,7 @@ func (s *settings) fits(entries []log.Entry) error {
 	if err := s.fitsModel(loop.Current(entries)); err != nil {
 		return err
 	}
-	if err := s.fitsHost(start); err != nil {
+	if err := errors.Join(s.fitsHost(start), s.fitsForm(start)); err != nil {
 		return err
 	}
 	for _, e := range entries {
@@ -543,7 +551,7 @@ type denial struct {
 }
 
 // result writes the last line and gives the exit code. Without an end the program stops and the run does not.
-func (s *show) result(run string, entries []log.Entry, end *log.End, err error) int {
+func (s *show) result(run string, entries []log.Entry, end *log.End, value jsontext.Value, err error) int {
 	last := struct {
 		Type     string   `json:"type"`
 		Result   string   `json:"result"`
@@ -554,6 +562,10 @@ func (s *show) result(run string, entries []log.Entry, end *log.End, err error) 
 		Run      string   `json:"run"`
 		State    string   `json:"state"`
 		Question *asked   `json:"question,omitzero"`
+		// Outcome is for a run with a form that has handed in: form or cannot. The value stands under the same name.
+		Outcome string         `json:"outcome,omitzero"`
+		Form    jsontext.Value `json:"form,omitzero"`
+		Cannot  jsontext.Value `json:"cannot,omitzero"`
 	}{Type: "result", IsError: true, Denials: denials(entries), Cause: causeUnfinished, Run: run, State: stateUnfinished,
 		Sentence: "The program stopped before the run ended. Start it again with --run to go on."}
 	for _, e := range entries {
@@ -574,6 +586,12 @@ func (s *show) result(run string, entries []log.Entry, end *log.End, err error) 
 	}
 	if err == nil && end != nil {
 		last.State, last.Cause, last.Sentence = stateEnded, end.Cause, end.Sentence
+		switch last.Outcome = end.Outcome; end.Outcome {
+		case log.OutcomeForm:
+			last.Form = value
+		case log.OutcomeCannot:
+			last.Cannot = value
+		}
 		switch {
 		case end.Result == log.ResultCompleted:
 			last.IsError, code = false, exitDone
