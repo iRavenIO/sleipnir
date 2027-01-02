@@ -41,6 +41,7 @@ type settings struct {
 	limits        log.Limits
 	restored      bool
 	json          bool // items of the inbox come as lines of JSON
+	agent         bool // one document comes in, and one goes out
 	events        bool
 	leave         bool // a question ends the program
 	answer        *log.Answer
@@ -59,7 +60,7 @@ type list []string
 func (l *list) String() string     { return strings.Join(*l, " ") }
 func (l *list) Set(s string) error { *l = append(*l, s); return nil }
 
-func readFlags(args []string, errs io.Writer) (settings, error) {
+func readFlags(args []string, in io.Reader, errs io.Writer) (settings, error) {
 	var s settings
 	var taskFile, keyFile, policyFile, input, onAsk, answer, words, hostFile, points, formFile, factsFile string
 	var system, read, servers list
@@ -87,7 +88,7 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	f.IntVar(&s.limits.Minutes, "minutes", 0, "the most minutes that the run works: 30, or fewer")
 	f.IntVar(&s.limits.ModelCalls, "model-calls", 0, "the most calls of the model: 300, or fewer")
 	f.BoolVar(&s.restored, "restored", false, "the folder of the logs was put back from a copy")
-	f.StringVar(&input, "input", "", "json: the input holds one item on each line, in JSON")
+	f.StringVar(&input, "input", "", "json: the input holds one item on each line, in JSON. agent: it holds one document with the task, and one document with the result goes out")
 	f.StringVar(&onAsk, "on-ask", "", "leave: a question ends the program and not the run. The exit code is then 5")
 	f.StringVar(&answer, "answer", "", "<id>=yes or <id>=no: the answer to the question with which the program left")
 	f.StringVar(&words, "words", "", "a text for the model that goes with --answer")
@@ -98,12 +99,14 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	if err := f.Parse(args); err != nil {
 		return s, err
 	}
-	s.json, s.leave = input == "json", onAsk == "leave"
+	s.json, s.agent, s.leave = input == "json", input == "agent", onAsk == "leave"
 	switch {
 	case f.NArg() > 0:
 		return s, fmt.Errorf("%q belongs to no flag", f.Arg(0))
-	case input != "" && !s.json:
-		return s, errors.New("--input can only be json")
+	case s.agent && (s.task != "" || taskFile != "" || formFile != "" || s.run != "" || s.message != "" || s.events || onAsk != ""):
+		return s, errors.New("with --input agent the task and its form come on the input, in a new run, and nothing but the result goes out")
+	case input != "" && !s.json && !s.agent:
+		return s, errors.New("--input is json or agent")
 	case onAsk != "" && !s.leave:
 		return s, errors.New("--on-ask can only be leave")
 	case s.leave && s.json:
@@ -212,6 +215,11 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 			return s, err
 		}
 		s.task = string(text)
+	}
+	if s.agent {
+		if err := s.readWork(in); err != nil {
+			return s, err
+		}
 	}
 	if s.run == "" && strings.TrimSpace(s.task) == "" {
 		return s, errors.New("a new run needs --task or --task-file")

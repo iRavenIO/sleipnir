@@ -1,4 +1,4 @@
-.PHONY: build check test itest
+.PHONY: build check test itest contract
 
 build:
 	go build ./...
@@ -6,12 +6,16 @@ build:
 check:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "not formatted:"; echo "$$out"; exit 1; fi
 	go vet ./...
-	go vet -tags=integration ./...
+	go vet -tags=integration,contract ./...
 	staticcheck ./...
 	staticcheck -tags=integration ./...
 
 test:
 	go test ./...
+
+# The command as the agent in a flow of Skein. It needs uv, and reads the packages from the network.
+contract:
+	go test -v -count=1 -timeout 5m -tags=contract -run Contract ./cmd/sleipnir
 
 # The service on the development stack of Odin, which must run: see the README.
 itest:

@@ -52,6 +52,8 @@ jobs:
         run: |
           make test GOFLAGS=-v 2>&1 | tee ../test.log
           if grep -e '--- SKIP' ../test.log; then exit 1; fi
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: make contract
 
   stack:
     name: Test the service on the development stack
