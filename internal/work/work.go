@@ -283,7 +283,8 @@ func (w *Worker) hold(ctx context.Context, id string, h *hold, got runs.Taken) {
 	w.work.Go(func() { w.keepSending(held, events) })
 	spans := trace.New(id)
 	if w.Trace != nil {
-		w.work.Go(func() { w.Trace(held, id, got, spans) })
+		taken := got // the loop below changes got
+		w.work.Go(func() { w.Trace(held, id, taken, spans) })
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveIn)
