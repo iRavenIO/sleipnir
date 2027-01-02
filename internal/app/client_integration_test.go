@@ -99,9 +99,9 @@ func TestClients(t *testing.T) {
 		t.Fatal("nobody can take the run")
 	}
 	store := got(s.Logs.Open(t.Context(), formed, got(s.Table.Key(t.Context(), formed, client))(t)))(t)
-	value := got(store.PutBlob(t.Context(), []byte(`{"`+marker+`":1}`)))(t)
+	value := got(store.PutBlob(t.Context(), []byte(`{"sum":3}`)))(t)
 	got(s.Table.Settle(t.Context(), formed, "test", taken.Told, runs.Outcome{State: runs.Ended, Cause: "done", Handed: "form", Value: value, Tries: 2}))(t)
-	if _, a := w.ask(t, key, "GET", "/runs/"+formed, ""); fmt.Sprint(a["result"]) != "map[form:map["+marker+":1] outcome:form tries:2]" {
+	if _, a := w.ask(t, key, "GET", "/runs/"+formed, ""); fmt.Sprint(a["result"]) != "map[form:map[sum:3] outcome:form tries:2]" {
 		t.Errorf("the key reads the result %v", a["result"])
 	}
 	must(t, s.Table.Tell(t.Context(), formed, false))
