@@ -236,18 +236,18 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 - **A run can belong to the client of a key instead of a person**, for a program that starts runs on a timer or an event. The key has the scope `sleipnir.run`, belongs to a key client and names no user.
   - Its create says everything itself: `instructions`, `model`, all three `limits`, and `ceiling_credits`, the most that the run may cost.
   - The key reads how such a run stands and stops it. It reads what a run with a form has handed in, and no other content: the events, the texts, the questions, a message and the delete are `403`.
-  - To hand a step of a [Skein](https://github.com/iRavenIO/Skein) flow to such a run, make it with a `form`. This is how it answers the contract for an agent:
+  - To hand a step of a [Skein](https://github.com/iRavenIO/Skein) flow to such a run, make it with a `form`. [`OdinAgent`](https://github.com/iRavenIO/skein-odin/blob/main/docs/agent.md) is the driver for it, and a test here runs a flow through it. This is how it answers the contract for an agent:
 
     | In the contract | In the service |
     |---|---|
-    | `start` | the create: `task`, `form` and `tools` as they are, `key` as the `origin`, `ceiling` as `ceiling_credits`. `place` and `profile` have no field, so a driver refuses them |
+    | `start` | the create: `task`, `form` and `tools` as they are, `key` as the `Idempotency-Key`, `ceiling` as `ceiling_credits`. The driver takes the `model` from its settings, or from a `profile` there. `place` has no field and is refused |
     | `status` | `running` while the state is `queued`, `running` or `waiting`; then `done` for the cause `done`, `stopped` for `person`, and `failed` for every other |
     | `outcome`, `result` | `result.outcome`, and the member of `result` with that name |
     | `failure` | `cause` and `sentence` |
     | `read.level` | `read.level` |
     | `question`, `answer` | none: each question gets a no |
     | `cost` | not in the run; the gateway counts it |
-    | `stop` | the stop |
+    | `stop` | the stop; `run_ended` says that there is nothing to stop |
   - Nobody is at the screen, so each question is answered "no" at once.
   - An owner or an administrator (`sleipnir.run.read_all`) lists such runs with `?owner_kind=client`, reads them, stops them and deletes them.
   - It can name its `origin`, such as one firing of a schedule. **One origin gives one run**: a create that is sent again, from anywhere and with any body, gets the run that is there. `PUT /sleipnir/v1/origins/{id}/close` makes sure that no create begins one any more, and gives the run if there is one. `GET /sleipnir/v1/runs?origin=<id>` finds it.
