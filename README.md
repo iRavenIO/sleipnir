@@ -119,6 +119,14 @@ At a terminal a line is a message, and questions are asked there. Ctrl-C ends th
 | 4 | A person stopped the run |
 | 5 | The run waits for an answer, with `--on-ask leave` |
 
+With `--form <file>` the run has to hand in a value, and the file is the JSON schema that it fits. The last line then has `outcome`:
+
+- `form`: the value stands in `form`, and was compared with the schema once more.
+- `cannot`: there is no result. `cannot` has the `reason` and what was `missing`. The exit code is 0 here too, so read `outcome`.
+- If `outcome` is missing, the run has handed in nothing. After three values that do not fit, it ends with the cause `form_not_met` and the exit code 1.
+
+`--facts <file>` names a JSON of at most 40,000 characters with what is known before the task. Both stand in the log by their digest, so a run cannot go on with another form or other facts.
+
 To go on with a run, give `--run <id>` and the other flags again, and `--message <text>` if you have something to say.
 
 - **The log gives no rights.** At each start the folder, the policy and the limits come from the flags. A yes in the log counts no more, and a question is asked again. From then on the run counts as one that has read text from outside.

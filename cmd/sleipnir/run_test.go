@@ -126,15 +126,18 @@ func (p *place) args(more ...string) []string {
 }
 
 type lastLine struct {
-	Type     string   `json:"type"`
-	Result   string   `json:"result"`
-	IsError  bool     `json:"is_error"`
-	Denials  []denial `json:"permission_denials"`
-	Cause    string   `json:"cause"`
-	Sentence string   `json:"sentence"`
-	Run      string   `json:"run"`
-	State    string   `json:"state"`
-	Question asked    `json:"question"`
+	Type     string         `json:"type"`
+	Result   string         `json:"result"`
+	IsError  bool           `json:"is_error"`
+	Denials  []denial       `json:"permission_denials"`
+	Cause    string         `json:"cause"`
+	Sentence string         `json:"sentence"`
+	Run      string         `json:"run"`
+	State    string         `json:"state"`
+	Question asked          `json:"question"`
+	Outcome  string         `json:"outcome"`
+	Form     jsontext.Value `json:"form"`
+	Cannot   jsontext.Value `json:"cannot"`
 }
 
 func last(t *testing.T, out string) lastLine {

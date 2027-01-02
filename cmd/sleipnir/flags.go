@@ -32,6 +32,7 @@ type settings struct {
 	maxTokens     int
 	window        int
 	system        []string
+	form, facts   []byte
 	root          string
 	read          map[string]string
 	logs, state   string
@@ -60,7 +61,7 @@ func (l *list) Set(s string) error { *l = append(*l, s); return nil }
 
 func readFlags(args []string, errs io.Writer) (settings, error) {
 	var s settings
-	var taskFile, keyFile, policyFile, input, onAsk, answer, words, hostFile, points string
+	var taskFile, keyFile, policyFile, input, onAsk, answer, words, hostFile, points, formFile, factsFile string
 	var system, read, servers list
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	f.SetOutput(errs)
@@ -75,6 +76,8 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 	f.IntVar(&s.maxTokens, "max-tokens", 8192, "the most tokens of one answer")
 	f.IntVar(&s.window, "window", 0, "how many tokens the model can hold. Without it a long run is never made shorter, and a run that goes on keeps its own")
 	f.Var(&system, "system-file", "a file with a text for the system prompt. It can come several times")
+	f.StringVar(&formFile, "form", "", "a file with a JSON schema. The run ends with a value that fits it, and the last line of the output has it")
+	f.StringVar(&factsFile, "facts", "", "a JSON file with what is known before the task")
 	f.StringVar(&s.root, "root", "", "the folder in which the run works")
 	f.Var(&read, "read", "<name>=<folder>: a further folder that the run can read as @<name>. It can come several times")
 	f.StringVar(&s.logs, "log", "", "the folder for the logs of runs. It must not lie in a folder that the run can read")
@@ -199,6 +202,9 @@ func readFlags(args []string, errs io.Writer) (settings, error) {
 			return s, err
 		}
 		s.system = append(s.system, string(text))
+	}
+	if err := s.readForm(formFile, factsFile); err != nil {
+		return s, err
 	}
 	if taskFile != "" {
 		text, err := os.ReadFile(taskFile)
