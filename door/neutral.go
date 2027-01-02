@@ -16,6 +16,8 @@ type Request struct {
 	System1  string
 	System2  []string
 	Messages []Message
+	// Form is a JSON schema that the provider has to hold the answer to, or nothing.
+	Form jsontext.Value
 
 	// Marks are the places where a door that takes marks lets the provider keep what stands before. They are no part of
 	// Bytes.
@@ -30,6 +32,12 @@ type Tool struct {
 	Description string         `json:"description"`
 	Schema      jsontext.Value `json:"schema"`
 }
+
+// jsonSchema is the type of an output form at every provider, and formName the name that two of them want for it.
+const (
+	jsonSchema = "json_schema"
+	formName   = "result"
+)
 
 // Role says who speaks in a message. The results of tools stand in a message of the user.
 type Role string
@@ -99,6 +107,13 @@ func (r *Request) Bytes() ([]byte, error) {
 			return err
 		}
 		return out.WriteByte('\n')
+	}
+	if len(r.Form) > 0 {
+		if err := line(struct {
+			Form jsontext.Value `json:"form"`
+		}{r.Form}); err != nil {
+			return nil, err
+		}
 	}
 	for _, t := range r.Tools {
 		if err := line(struct {

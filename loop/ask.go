@@ -13,6 +13,7 @@ import (
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
+	"github.com/iRavenIO/sleipnir/tool/form"
 )
 
 // Asker is told that a question is open, and until when it waits. It has to come back at once. The answer comes through
@@ -33,7 +34,7 @@ const (
 // them away.
 func (r *Run) isOwn(name string) bool {
 	switch name {
-	case tool.ReadResultName, tool.AskName:
+	case tool.ReadResultName, tool.AskName, form.HandInName, form.CannotName:
 		return true
 	case tool.SearchName, tool.CallName, tool.ScriptName:
 		t, known := r.tools[name]

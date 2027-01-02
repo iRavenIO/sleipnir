@@ -68,6 +68,15 @@ func Resume(ctx context.Context, cfg Config, opt ResumeOptions) (*Run, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: it does not begin with start", ErrLog)
 	}
+	if start.Form != "" {
+		text, err := cfg.Store.GetBlob(ctx, start.Form, 0, -1)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.giveForm(text, start.OnlyForm); err != nil {
+			return nil, err
+		}
+	}
 	r.id, r.person, r.limits, r.now = start.Run, start.Person, r.lower(start.Limits), Current(entries)
 	if cfg.Doors != nil {
 		if r.door, err = cfg.Doors(r.now.Door); err != nil {

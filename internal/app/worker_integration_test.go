@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -178,15 +179,18 @@ func (w *world) scene(t *testing.T, steps ...standin.Step) *scene {
 }
 
 // create does what the service api does, with the tools of this test. It sends no message, as if the queue had lost it.
-func (s *scene) create(t *testing.T) string {
+func (s *scene) create(t *testing.T) string { return s.createWith(t, loop.Create{}) }
+
+func (s *scene) createWith(t *testing.T, c loop.Create) string {
 	t.Helper()
 	ctx, id := t.Context(), log.NewRunID()
 	key := got(s.logs.NewKey(ctx, id))(t)
 	must(t, s.table.Make(ctx, id, s.user, key))
 	must(t, s.creds.Begin(ctx, id, "a token of the user"))
 	store := got(s.logs.Open(ctx, id, key))(t)
+	c.Run, c.Model, c.Door, c.Task, c.Person = id, "m", "openai_chat", "Go.", true
 	got(loop.Start(ctx, loop.Config{Store: store, Keeper: &log.MemoryKeeper{}, Door: nobody{}, Tools: testTools(s.dir), MaxTokens: 1, Program: "test"},
-		loop.Create{Run: id, Model: "m", Door: "openai_chat", Task: "Go.", Person: true}))(t)
+		c))(t)
 	must(t, s.table.Open(ctx, id))
 	return id
 }
@@ -529,6 +533,22 @@ func TestWorkers(t *testing.T) {
 			}
 			if out := w.out.String(); strings.Contains(out, marker) || strings.Contains(out, runsKey) {
 				t.Error("a log line holds the task or the key")
+			}
+		})
+
+		side("a run with a form", func(t *testing.T) {
+			hands := func(args string) standin.Step {
+				return answer("tool_calls", `{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"`+ids.New("call")+
+					`","type":"function","function":{"name":"hand_in","arguments":`+strconv.Quote(args)+`}}]}`)
+			}
+			s := w.scene(t, hands(`{"sum":"3"}`), hands(`{"sum":3}`))
+			id := s.createWith(t, loop.Create{Form: []byte(`{"type":"object","properties":{"sum":{"type":"integer"}},"required":["sum"]}`), OnlyForm: true})
+			s.worker(t)
+			s.becomes(t, id, runs.Ended, loop.CauseDone, 20*time.Second)
+			r := s.row(t, id)
+			store := got(s.logs.Open(t.Context(), id, got(s.table.Key(t.Context(), id, s.user))(t)))(t)
+			if value := string(got(store.GetBlob(t.Context(), r.Value, 0, -1))(t)); r.Outcome != "form" || r.Tries != 2 || value != `{"sum":3}` {
+				t.Errorf("it has handed in %s as %s at the try %d", value, r.Outcome, r.Tries)
 			}
 		})
 

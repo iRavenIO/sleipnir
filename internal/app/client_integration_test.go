@@ -3,10 +3,13 @@
 package app
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/iRavenIO/odin/pkg/ids"
+
+	"github.com/iRavenIO/sleipnir/internal/runs"
 )
 
 // A run that belongs to the client of a key.
@@ -80,6 +83,33 @@ func TestClients(t *testing.T) {
 		if _, page := w.ask(t, c.who, "GET", c.path, ""); len(page["runs"].([]any)) != c.want {
 			t.Errorf("the list of %s: %v", name, page)
 		}
+	}
+
+	// The key reads what its run has handed in, and a message takes it away again.
+	status, made := w.ask(t, key, "POST", "/runs", `{"task":"x","form":{"type":"object"},"facts":{"a":1},"only_form":true,"ceiling_credits":25,`+rest)
+	if status != http.StatusCreated {
+		t.Fatalf("with a form: %d %v", status, made)
+	}
+	formed, s := made["id"].(string), w.inside(t)
+	if _, a := w.ask(t, key, "GET", "/runs/"+formed, ""); a["result"] != nil {
+		t.Errorf("a run at work has the result %v", a["result"])
+	}
+	taken, ok, err := s.Table.Take(t.Context(), formed, "test")
+	if must(t, err); !ok {
+		t.Fatal("nobody can take the run")
+	}
+	store := got(s.Logs.Open(t.Context(), formed, got(s.Table.Key(t.Context(), formed, client))(t)))(t)
+	value := got(store.PutBlob(t.Context(), []byte(`{"`+marker+`":1}`)))(t)
+	got(s.Table.Settle(t.Context(), formed, "test", taken.Told, runs.Outcome{State: runs.Ended, Cause: "done", Handed: "form", Value: value, Tries: 2}))(t)
+	if _, a := w.ask(t, key, "GET", "/runs/"+formed, ""); fmt.Sprint(a["result"]) != "map[form:map["+marker+":1] outcome:form tries:2]" {
+		t.Errorf("the key reads the result %v", a["result"])
+	}
+	must(t, s.Table.Tell(t.Context(), formed, false))
+	if _, a := w.ask(t, key, "GET", "/runs/"+formed, ""); a["result"] != nil {
+		t.Errorf("a run at work again has the result %v", a["result"])
+	}
+	if status, a := w.ask(t, admin, "DELETE", "/runs/"+formed, ""); status != http.StatusNoContent {
+		t.Errorf("the run with a form: %d %v", status, a)
 	}
 
 	if status, a := w.ask(t, key, "POST", at+"/stop", ""); status != http.StatusNoContent {

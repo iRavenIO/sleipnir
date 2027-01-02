@@ -205,7 +205,7 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 - **A user sees only their own runs.** Another user's run is `404`.
 - **A run can belong to the client of a key instead of a person**, for a program that starts runs on a timer or an event. The key has the scope `sleipnir.run`, belongs to a key client and names no user.
   - Its create says everything itself: `instructions`, `model`, all three `limits`, and `ceiling_credits`, the most that the run may cost.
-  - The key reads how such a run stands and stops it. It reads no content: the events, the texts, the questions, a message and the delete are `403`.
+  - The key reads how such a run stands and stops it. It reads what a run with a form has handed in, and no other content: the events, the texts, the questions, a message and the delete are `403`.
   - Nobody is at the screen, so each question is answered "no" at once.
   - An owner or an administrator (`sleipnir.run.read_all`) lists such runs with `?owner_kind=client`, reads them, stops them and deletes them.
   - It can name its `origin`, such as one firing of a schedule. **One origin gives one run**: a create that is sent again, from anywhere and with any body, gets the run that is there. `PUT /sleipnir/v1/origins/{id}/close` makes sure that no create begins one any more, and gives the run if there is one. `GET /sleipnir/v1/runs?origin=<id>` finds it.
@@ -535,6 +535,7 @@ A run always ends, and its last entry says why. When it ends, every call of the 
 | `stopped` | `loop` | The same tool was called five times in a row with the same arguments |
 | `stopped` | `ceiling` | The spending limit of the run was reached |
 | `stopped` | `ceiling_shared` | A spending limit was reached that the run shares with others, such as that of a team |
+| `failed` | `form_not_met` | What the model handed in did not fit the form three times |
 | `failed` | `no_ceiling` | The gateway does not hold the run to the spending limit that it was given |
 | `stopped` | `person`, `place` | A person, or the place where the run lives, stopped it |
 | `failed` | `cut_off` | An answer was cut off, and so were the three that should have gone on from it |
@@ -552,6 +553,25 @@ A message opens an ended run again. It brings new turns, but no new time and no 
 If an answer was cut off, none of its calls runs, because their arguments may be cut too.
 
 A person stops a run with `{"kind":"signal","body":{"signal":"stop"}}` in its inbox. `interrupt` does the same, but the run goes on at once if a message comes with it. `Run.Look` makes the run look into the inbox right now.
+
+### A run that ends with a form
+
+`Create.Form` is a JSON schema, and the service takes it as `form`. Such a run ends with a value that a program can use, and has two ways out:
+
+- **`hand_in`** takes a value that fits the form. The run ends as `done` with the outcome `form`.
+- **`cannot`** takes `reason`, one sentence, and `missing`, a list of what the agent would have needed. The run ends as `done` too, with the outcome `cannot`. It is a result and not a failure.
+
+What holds for them:
+
+- A value that does not fit goes back to the model with its mistakes, each with its path. The third wrong one ends the run as `form_not_met`. An answer without a call counts as a wrong one.
+- **Nothing else runs in that turn.** Calls that stand beside a way out are not run, also if the value does not fit, and also after a crash.
+- The last entry names the outcome, the digest of the value and how many tries it took. The service gives all three as `result` in `GET /sleipnir/v1/runs/{id}`. A run that ends in another way has no value, and never half of one.
+- A message opens such a run again, and then it has to hand in again.
+- `Create.Facts` (`facts`) is a JSON that stands before the task, as data.
+
+With `Create.OnlyForm` (`only_form`) the run has no other tool at all, and it is marked from its start as one that has read a stranger's text. Use it for an agent that reads what strangers write while nobody watches.
+
+If the model can hold a JSON schema for its answer, say so with `Create.HoldsSchema`. A run with `OnlyForm` then asks the provider for the answer in that form, and its answer is what it hands in. Sleipnir compares the value with the form all the same. The first entry says which way was taken. The service does not use this yet, because the gateway does not say which models can.
 
 ## After a crash
 

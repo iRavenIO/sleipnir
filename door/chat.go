@@ -70,6 +70,17 @@ type chatStreamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
 
+type chatFormat struct {
+	Type   string     `json:"type"`
+	Schema chatSchema `json:"json_schema"`
+}
+
+type chatSchema struct {
+	Name   string         `json:"name"`
+	Strict bool           `json:"strict"`
+	Schema jsontext.Value `json:"schema"`
+}
+
 type chatRequest struct {
 	Model         string            `json:"model"`
 	MaxTokens     int               `json:"max_completion_tokens"`
@@ -77,6 +88,7 @@ type chatRequest struct {
 	StreamOptions chatStreamOptions `json:"stream_options"`
 	Store         bool              `json:"store"`
 	Tools         []chatTool        `json:"tools,omitempty"`
+	Format        *chatFormat       `json:"response_format,omitempty"`
 	Messages      []chatMessage     `json:"messages"`
 }
 
@@ -87,6 +99,9 @@ func chatBody(req *Request, opt Options) ([]byte, error) {
 	out := chatRequest{Model: opt.Model, MaxTokens: opt.MaxTokens, Stream: true, StreamOptions: chatStreamOptions{IncludeUsage: true}}
 	for _, t := range req.Tools {
 		out.Tools = append(out.Tools, chatTool{"function", chatFunction{t.Name, t.Description, t.Schema}})
+	}
+	if len(req.Form) > 0 {
+		out.Format = &chatFormat{jsonSchema, chatSchema{formName, true, req.Form}}
 	}
 	if s := system(req); s != "" {
 		out.Messages = append(out.Messages, chatMessage{Role: "system", Content: s})

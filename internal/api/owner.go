@@ -1,10 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/credential"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/tool/form"
 )
 
 const (
@@ -70,6 +73,34 @@ func (s *Service) find(r *http.Request, what string, clients bool) (runs.Run, er
 		return s.Table.GetOfClient(r.Context(), id)
 	}
 	return run, err
+}
+
+// inForm is what a create says of the result that it wants.
+type inForm struct {
+	Form     json.RawMessage `json:"form"`
+	Facts    json.RawMessage `json:"facts"`
+	OnlyForm bool            `json:"only_form"`
+}
+
+// maxFacts is how many characters the facts may have.
+const maxFacts = 40_000
+
+// wrong names the first field that does not fit. tools is how many tools the create names.
+func (f inForm) wrong(tools int) string {
+	if f.Form != nil {
+		if _, err := form.Read(f.Form); err != nil {
+			return "form"
+		}
+	}
+	switch {
+	case utf8.RuneCount(f.Facts) > maxFacts:
+		return "facts"
+	case f.OnlyForm && f.Form == nil:
+		return "only_form"
+	case f.OnlyForm && tools > 0: // such a run reaches nothing
+		return "tools"
+	}
+	return ""
 }
 
 // ofClient is what a create for a client has to say, and one for a user may not.

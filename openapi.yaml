@@ -54,6 +54,11 @@ paths:
                   properties:
                     schedule: { $ref: "#/components/schemas/Tag" }
                     hook: { $ref: "#/components/schemas/Tag" }
+                form:
+                  type: object
+                  description: "A JSON schema of the type object, up to 64 KiB, that names nothing outside itself. The run then ends only when the agent hands in a value that fits it, or says that it cannot."
+                facts: { description: "Any JSON of up to 40,000 characters. It stands before the task, as data." }
+                only_form: { type: boolean, description: "With a form: the run has no tool but the two ways out, and begins as a run that has read a stranger's text. tools is then refused." }
                 limits:
                   type: object
                   additionalProperties: false
@@ -330,7 +335,7 @@ components:
     Run:
       type: object
       additionalProperties: false
-      required: [id, owner_kind, owner_id, ceiling_credits, origin, state, cause, counts, created_at, updated_at, ended_at]
+      required: [id, owner_kind, owner_id, ceiling_credits, origin, state, cause, counts, created_at, updated_at, ended_at, result]
       properties:
         id: { type: string }
         owner_kind: { type: string, enum: [user, client] }
@@ -350,6 +355,21 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         ended_at: { type: [string, "null"], format: date-time }
+        result:
+          type: [object, "null"]
+          description: "What a run with a form has handed in. Only the read of one run gives it, and never half of it: a run that ended in another way has null, and so has each run in a list."
+          required: [outcome, tries]
+          properties:
+            outcome: { type: string, enum: [form, cannot] }
+            form: { type: object, description: "With the outcome form: the value." }
+            cannot:
+              type: object
+              description: "With the outcome cannot."
+              required: [reason, missing]
+              properties:
+                reason: { type: string }
+                missing: { type: array, items: { type: string }, description: "What the agent would have needed." }
+            tries: { type: integer, description: "How often the agent tried to hand in." }
     Error:
       type: object
       required: [error]

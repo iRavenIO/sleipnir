@@ -17,6 +17,7 @@ import (
 	"github.com/iRavenIO/sleipnir/log"
 	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
+	"github.com/iRavenIO/sleipnir/tool/form"
 )
 
 // Config is what a run needs from its caller. It is not kept in the log.
@@ -82,6 +83,15 @@ type Create struct {
 	Tags map[string]string
 	// Marked starts the run as one that has read a stranger's text.
 	Marked bool
+	// Form is a JSON schema. With one the run ends only when the model hands in a value that fits it, or says that it cannot.
+	Form []byte
+	// Facts is a JSON text that stands before the task, as data.
+	Facts []byte
+	// OnlyForm gives the run no tool but the two ways out, and marks it from its start.
+	OnlyForm bool
+	// HoldsSchema says that the model can hold a JSON schema for its answer. Then a run with OnlyForm gives its result as an
+	// answer in that schema and not by a call.
+	HoldsSchema bool
 }
 
 // Run is a run that this process holds. It keeps the entries in memory and never reads the log again. Its methods must
@@ -94,7 +104,9 @@ type Run struct {
 	person   bool
 	left     atomic.Bool // the person has gone
 	doubts   bool        // the log is not trusted
-	upTo     uint64      // how much of the log is not trusted
+	form     *form.Form  // what the run has to hand in, or nil
+	onlyForm bool
+	upTo     uint64 // how much of the log is not trusted
 	limits   log.Limits
 	tree     *tree
 	depth    int           // how many runs stand above this one
@@ -149,25 +161,33 @@ func newRun(cfg Config, id string) (*Run, error) {
 	if cfg.Subs != nil {
 		r.list = append(r.list, tool.Agent{})
 	}
-	r.list = append(r.list, cfg.Tools...)
+	if err := r.know(append(r.list, cfg.Tools...)); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// know gives the run these tools and no others.
+func (r *Run) know(list []tool.Tool) error {
+	r.list, r.tools = list, map[string]knownTool{}
 	for _, t := range r.list {
 		name, effect := t.Name(), t.Effect()
 		_, twice := r.tools[name]
 		switch {
 		case !toolName.MatchString(name):
-			return nil, fmt.Errorf("loop: no provider takes %.80q as the name of a tool", name)
+			return fmt.Errorf("loop: no provider takes %.80q as the name of a tool", name)
 		case twice:
-			return nil, fmt.Errorf("loop: two tools have the name %s", name)
+			return fmt.Errorf("loop: two tools have the name %s", name)
 		case effect == log.EffectOuter && !isOfThisModule(t):
-			return nil, fmt.Errorf("loop: tool %s cannot have the effect class outer", name)
+			return fmt.Errorf("loop: tool %s cannot have the effect class outer", name)
 		case !slices.Contains([]log.Effect{log.EffectRead, log.EffectRepeat, log.EffectOnce, log.EffectOuter}, effect):
-			return nil, fmt.Errorf("loop: tool %s has the unknown effect class %q", name, effect)
+			return fmt.Errorf("loop: tool %s has the unknown effect class %q", name, effect)
 		case !isObject(string(t.Schema())):
-			return nil, fmt.Errorf("loop: the schema of tool %s is no JSON object", name)
+			return fmt.Errorf("loop: the schema of tool %s is no JSON object", name)
 		}
 		r.tools[name] = knownTool{t, effect}
 	}
-	return r, nil
+	return nil
 }
 
 // Definition is a tool as the model reads it. Its SHA-256 stands in the start of a log.
@@ -203,10 +223,16 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	if c.Window != 0 && c.Window < MinWindow {
 		return nil, fmt.Errorf("loop: a run needs a window of at least %d tokens, not %d", MinWindow, c.Window)
 	}
+	if c.OnlyForm {
+		c.Marked = true
+	}
+	if err := r.giveForm(c.Form, c.OnlyForm); err != nil {
+		return nil, err
+	}
 	start := &log.Start{
 		Run: c.Run, Parent: c.Parent, Program: cfg.Program, Fmt: Fmt, Model: c.Model, Door: c.Door, Window: c.Window,
 		Limits: c.Limits, Person: c.Person, Processes: c.Processes, System2: []string{}, Tools: []log.ToolRef{},
-		Policies: append([]string{}, c.Policies...), Origin: c.Origin, Tags: c.Tags, Marked: c.Marked,
+		Policies: append([]string{}, c.Policies...), Origin: c.Origin, Tags: c.Tags, Marked: c.Marked, OnlyForm: c.OnlyForm, HoldsSchema: c.HoldsSchema,
 	}
 	text, err := SystemText(c.Door)
 	if err != nil {
@@ -214,6 +240,16 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	}
 	if start.System1, err = cfg.Store.PutBlob(ctx, []byte(text)); err != nil {
 		return nil, err
+	}
+	for _, kept := range []struct {
+		text []byte
+		sum  *string
+	}{{c.Form, &start.Form}, {c.Facts, &start.Facts}} {
+		if len(kept.text) > 0 {
+			if *kept.sum, err = cfg.Store.PutBlob(ctx, kept.text); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, s := range c.System {
 		if !utf8.ValidString(s) {

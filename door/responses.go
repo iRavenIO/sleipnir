@@ -66,12 +66,24 @@ type responsesResult struct {
 	Output string `json:"output"`
 }
 
+type responsesText struct {
+	Format responsesFormat `json:"format"`
+}
+
+type responsesFormat struct {
+	Type   string         `json:"type"`
+	Name   string         `json:"name"`
+	Strict bool           `json:"strict"`
+	Schema jsontext.Value `json:"schema"`
+}
+
 type responsesRequest struct {
 	Model           string          `json:"model"`
 	MaxOutputTokens int             `json:"max_output_tokens"`
 	Stream          bool            `json:"stream"`
 	Store           bool            `json:"store"`
 	Tools           []responsesTool `json:"tools,omitempty"`
+	Text            *responsesText  `json:"text,omitempty"`
 	Input           []any           `json:"input"`
 }
 
@@ -82,6 +94,9 @@ func responsesBody(req *Request, opt Options) ([]byte, error) {
 	out := responsesRequest{Model: opt.Model, MaxOutputTokens: opt.MaxTokens, Stream: true}
 	for _, t := range req.Tools {
 		out.Tools = append(out.Tools, responsesTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Schema})
+	}
+	if len(req.Form) > 0 {
+		out.Text = &responsesText{responsesFormat{jsonSchema, formName, true, req.Form}}
 	}
 	// The system text is the first item and not the member instructions, which newer models read behind the input.
 	if s := system(req); s != "" {

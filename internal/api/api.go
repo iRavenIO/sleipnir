@@ -167,6 +167,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	}
 	var in struct {
 		ofClient
+		inForm
 		Task         string          `json:"task"`
 		Instructions string          `json:"instructions"`
 		Tools        []string        `json:"tools"`
@@ -212,6 +213,9 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	if wrong = in.ofClient.wrong(owner.client, in.Instructions, in.Limits); wrong != "" {
 		return httpx.Invalid(wrong)
 	}
+	if wrong = in.inForm.wrong(len(in.Tools)); wrong != "" {
+		return httpx.Invalid(wrong)
+	}
 	servers := map[string]string{}
 	for _, name := range in.Tools {
 		address, known := def.Servers[name]
@@ -221,7 +225,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 		servers[name] = address
 	}
 	c := loop.Create{Model: def.Model, Door: def.Door, Window: def.Window, Task: in.Task, Limits: lower, Person: !owner.client,
-		Origin: in.Origin, Tags: in.Tags, Marked: in.Marked}
+		Origin: in.Origin, Tags: in.Tags, Marked: in.Marked, Form: in.Form, Facts: in.Facts, OnlyForm: in.OnlyForm}
 	// The window in the settings is that of their model.
 	if owner.client && in.Model != def.Model {
 		c.Model, c.Window = in.Model, 0
@@ -348,7 +352,7 @@ func show(r runs.Run) map[string]any {
 	}
 	return map[string]any{"id": r.ID, "owner_kind": r.OwnerKind, "owner_id": r.Owner, "ceiling_credits": ceiling, "origin": origin, "state": r.State, "cause": cause,
 		"counts":     map[string]int64{"turns": r.Turns, "model_calls": r.ModelCalls, "tool_calls": r.ToolUses},
-		"created_at": at(r.CreatedAt), "updated_at": at(r.UpdatedAt), "ended_at": at(r.EndedAt)}
+		"created_at": at(r.CreatedAt), "updated_at": at(r.UpdatedAt), "ended_at": at(r.EndedAt), "result": nil}
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) error {
@@ -403,7 +407,30 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusOK, show(run))
+	out := show(run)
+	if run.Outcome != "" {
+		if out["result"], err = s.handed(r.Context(), run); err != nil {
+			return err
+		}
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// handed reads what a run with a form has handed in.
+func (s *Service) handed(ctx context.Context, run runs.Run) (map[string]any, error) {
+	key, err := s.Table.Key(ctx, run.ID, run.Owner)
+	if err != nil {
+		return nil, err
+	}
+	store, err := s.Logs.Open(ctx, run.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	value, err := store.GetBlob(ctx, run.Value, 0, -1)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"outcome": run.Outcome, run.Outcome: json.RawMessage(value), "tries": run.Tries}, nil
 }
 
 func (s *Service) remove(w http.ResponseWriter, r *http.Request) error {

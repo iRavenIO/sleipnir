@@ -403,6 +403,7 @@ func (w *Worker) goOn(ctx context.Context, id string, h *hold, got runs.Taken, e
 		return out, err
 	}
 	out.State, out.Cause = runs.Ended, end.Cause
+	out.Handed, out.Value, out.Tries = end.Outcome, end.Value, end.Tries
 	return out, nil
 }
 

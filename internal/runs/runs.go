@@ -41,6 +41,8 @@ type Run struct {
 	ID, Owner, OwnerKind, State, Cause string
 	Origin                             string // the id of its origin, or nothing
 	Turns, ModelCalls, ToolUses        int64
+	Outcome, Value                     string // what a run with a form has handed in, and the digest of it
+	Tries                              int64
 	Ceiling                            int64 // in credits: what a run of a client may cost, and 0 for that of a user
 	CreatedAt, UpdatedAt               time.Time
 	EndedAt                            time.Time // zero while the run has not ended
@@ -104,14 +106,14 @@ func (t *Table) Key(ctx context.Context, id, owner string) (sealed string, err e
 	return sealed, err
 }
 
-const columns = "id, owner_id, owner_kind, ceiling_credits, origin_id, state, cause, turns, model_calls, tool_calls, created_at, updated_at, ended_at"
+const columns = "id, owner_id, owner_kind, ceiling_credits, origin_id, state, cause, turns, model_calls, tool_calls, created_at, updated_at, ended_at, outcome, outcome_blob, tries"
 
 func (t *Table) read(rows *rq.Rows) ([]Run, error) {
 	out := []Run{}
 	for rows.Next() {
 		var r Run
 		var created, updated, ended int64
-		if err := rows.Scan(&r.ID, &r.Owner, &r.OwnerKind, &r.Ceiling, &r.Origin, &r.State, &r.Cause, &r.Turns, &r.ModelCalls, &r.ToolUses, &created, &updated, &ended); err != nil {
+		if err := rows.Scan(&r.ID, &r.Owner, &r.OwnerKind, &r.Ceiling, &r.Origin, &r.State, &r.Cause, &r.Turns, &r.ModelCalls, &r.ToolUses, &created, &updated, &ended, &r.Outcome, &r.Value, &r.Tries); err != nil {
 			return nil, err
 		}
 		r.CreatedAt, r.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()
