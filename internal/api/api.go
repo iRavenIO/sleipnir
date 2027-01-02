@@ -19,6 +19,7 @@ import (
 	"github.com/iRavenIO/sleipnir/door"
 	"github.com/iRavenIO/sleipnir/internal/runs"
 	"github.com/iRavenIO/sleipnir/log"
+	"github.com/iRavenIO/sleipnir/log/objstore"
 	"github.com/iRavenIO/sleipnir/loop"
 	"github.com/iRavenIO/sleipnir/policy"
 	"github.com/iRavenIO/sleipnir/tool"
@@ -356,7 +357,7 @@ func show(r runs.Run) map[string]any {
 	}
 	return map[string]any{"id": r.ID, "owner_kind": r.OwnerKind, "owner_id": r.Owner, "ceiling_credits": ceiling, "origin": origin, "state": r.State, "cause": cause,
 		"counts":     map[string]int64{"turns": r.Turns, "model_calls": r.ModelCalls, "tool_calls": r.ToolUses},
-		"created_at": at(r.CreatedAt), "updated_at": at(r.UpdatedAt), "ended_at": at(r.EndedAt), "result": nil}
+		"created_at": at(r.CreatedAt), "updated_at": at(r.UpdatedAt), "ended_at": at(r.EndedAt), "result": nil, "sentence": nil, "read": nil}
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) error {
@@ -412,24 +413,48 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	out := show(run)
+	if run.State != runs.Ended {
+		return httpx.JSON(w, http.StatusOK, out)
+	}
+	ctx := r.Context()
+	key, err := s.Table.Key(ctx, run.ID, run.Owner)
+	if err != nil {
+		return err
+	}
+	store, err := s.Logs.Open(ctx, run.ID, key)
+	if err != nil {
+		return err
+	}
+	entries, err := store.Read(ctx, 1)
+	if err != nil {
+		return err
+	}
+	out["sentence"], out["read"] = atEnd(entries)
 	if run.Outcome != "" {
-		if out["result"], err = s.handed(r.Context(), run); err != nil {
+		if out["result"], err = handed(ctx, store, run); err != nil {
 			return err
 		}
 	}
 	return httpx.JSON(w, http.StatusOK, out)
 }
 
+// atEnd gives the sentence of the end, and how far the authors of what the run has read are trusted. It gives no text of
+// the run, because a key may read none.
+func atEnd(entries []log.Entry) (sentence any, read map[string]any) {
+	read = map[string]any{"level": nil}
+	for _, e := range entries {
+		switch body := e.Body.(type) {
+		case *log.Mark:
+			read["level"] = "stranger"
+		case *log.End:
+			sentence = body.Sentence
+		}
+	}
+	return sentence, read
+}
+
 // handed reads what a run with a form has handed in.
-func (s *Service) handed(ctx context.Context, run runs.Run) (map[string]any, error) {
-	key, err := s.Table.Key(ctx, run.ID, run.Owner)
-	if err != nil {
-		return nil, err
-	}
-	store, err := s.Logs.Open(ctx, run.ID, key)
-	if err != nil {
-		return nil, err
-	}
+func handed(ctx context.Context, store *objstore.Store, run runs.Run) (map[string]any, error) {
 	value, err := store.GetBlob(ctx, run.Value, 0, -1)
 	if err != nil {
 		return nil, err

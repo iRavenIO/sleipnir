@@ -219,7 +219,7 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 |---|---|
 | `POST /sleipnir/v1/runs` | Makes a run from a `task`, with `instructions`, `tools` (names of MCP servers) and `limits` if you like. The same `Idempotency-Key` makes one run |
 | `GET /sleipnir/v1/runs` | The caller's runs, the newest first |
-| `GET /sleipnir/v1/runs/{id}` | One run: its state, its cause and its counts |
+| `GET /sleipnir/v1/runs/{id}` | One run: its state, its cause and its counts, and once it has ended, whether it has read the text of a stranger |
 | `DELETE /sleipnir/v1/runs/{id}` | Removes the run with its log. A run at work is refused with `run_active` |
 | `GET /sleipnir/v1/runs/{id}/events?after=` | The entries of the log behind a number, 200 at a time |
 | `GET /sleipnir/v1/runs/{id}/events/follow?after=` | The same as a stream, and then each new entry |
@@ -236,6 +236,18 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
 - **A run can belong to the client of a key instead of a person**, for a program that starts runs on a timer or an event. The key has the scope `sleipnir.run`, belongs to a key client and names no user.
   - Its create says everything itself: `instructions`, `model`, all three `limits`, and `ceiling_credits`, the most that the run may cost.
   - The key reads how such a run stands and stops it. It reads what a run with a form has handed in, and no other content: the events, the texts, the questions, a message and the delete are `403`.
+  - To hand a step of a [Skein](https://github.com/iRavenIO/Skein) flow to such a run, make it with a `form`. This is how it answers the contract for an agent:
+
+    | In the contract | In the service |
+    |---|---|
+    | `start` | the create: `task`, `form` and `tools` as they are, `key` as the `origin`, `ceiling` as `ceiling_credits`. `place` and `profile` have no field, so a driver refuses them |
+    | `status` | `running` while the state is `queued`, `running` or `waiting`; then `done` for the cause `done`, `stopped` for `person`, and `failed` for every other |
+    | `outcome`, `result` | `result.outcome`, and the member of `result` with that name |
+    | `failure` | `cause` and `sentence` |
+    | `read.level` | `read.level` |
+    | `question`, `answer` | none: each question gets a no |
+    | `cost` | not in the run; the gateway counts it |
+    | `stop` | the stop |
   - Nobody is at the screen, so each question is answered "no" at once.
   - An owner or an administrator (`sleipnir.run.read_all`) lists such runs with `?owner_kind=client`, reads them, stops them and deletes them.
   - It can name its `origin`, such as one firing of a schedule. **One origin gives one run**: a create that is sent again, from anywhere and with any body, gets the run that is there. `PUT /sleipnir/v1/origins/{id}/close` makes sure that no create begins one any more, and gives the run if there is one. `GET /sleipnir/v1/runs?origin=<id>` finds it.
