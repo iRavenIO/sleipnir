@@ -1,0 +1,6 @@
+FLOW: Add two numbers
+
+  THEN an agent is asked to add 1 and 2
+    AS [asked]
+  WAIT for the agent {asked.id}
+    AS [added]

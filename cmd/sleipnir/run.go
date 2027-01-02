@@ -56,7 +56,7 @@ type wrong struct{ error }
 
 // run starts one run or goes on with one, and comes back when it has ended.
 func run(ctx context.Context, args []string, std streams) int {
-	s, err := readFlags(args, std.errs)
+	s, err := readFlags(args, std.in, std.errs)
 	if errors.Is(err, flag.ErrHelp) {
 		return exitDone
 	}
@@ -97,8 +97,8 @@ func (s *settings) live(ctx context.Context, std streams) (int, error) {
 		return 0, wrong{err}
 	}
 
-	out := &show{out: std.out, errs: std.errs, events: s.events, asks: s.json, human: std.isTerminal && !s.json}
-	hasPerson := s.json || std.isTerminal && !s.leave
+	out := &show{out: std.out, errs: std.errs, events: s.events, asks: s.json, agent: s.agent, human: std.isTerminal && !s.json && !s.agent}
+	hasPerson := s.json || std.isTerminal && !s.leave && !s.agent
 	caller := &parent{show: out}
 	d := &desk{ctx: ctx, show: out, host: caller, json: s.json, open: hasPerson, changed: make(chan struct{}, 1)}
 	shown := &shownStore{Store: store, show: out}
@@ -443,6 +443,7 @@ type show struct {
 	events    bool // each entry is a line of the output
 	asks      bool // so is each question
 	human     bool // a person reads along at a terminal
+	agent     bool // the output is the one document of agent.go
 
 	closing sync.Mutex
 	closed  bool           // the last line comes now
@@ -600,6 +601,12 @@ func (s *show) result(run string, entries []log.Entry, end *log.End, value jsont
 		case end.Result == log.ResultStopped:
 			code = exitLimit
 		}
+	}
+	if s.agent {
+		if err != nil {
+			end = nil
+		}
+		return s.handOver(entries, end, last.Result, value, last.Cause, last.Sentence)
 	}
 	s.line(last)
 	return code

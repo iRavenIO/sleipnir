@@ -133,6 +133,27 @@ To go on with a run, give `--run <id>` and the other flags again, and `--message
 - **A log can be an older copy.** If a backup or a program that synchronises folders has put the folder of the logs back, add `--restored`. Only you can know that. The run then ends with `older_copy`, because a step that it has done may be missing in the log. Start it once more with a message to go on.
 - **`--state`** names a file that keeps how far each run has come. It finds an older copy by itself, if the file was not put back too. So it must lie outside the folder of the logs. Do not delete it.
 
+### As the agent in a flow of Skein
+
+[Skein](https://github.com/iRavenIO/Skein) runs flows in plain language, and its driver [`agent`](https://github.com/iRavenIO/skein-drivers/blob/main/docs/agent.md) hands one step to an agent. With `--input agent` the command is that agent: one JSON document comes in, and one goes out. In `config/drivers/agent.yaml` of the project:
+
+```yaml
+command: [sleipnir, run, --input, agent, --root, ., --log, /var/lib/runs/logs, --state, /var/lib/runs/state, --url, https://gateway.example, --key-file, /var/lib/runs/key, --door, openai_chat, --model, <model>]
+understands: [form]
+```
+
+| In the contract | In Sleipnir |
+|---|---|
+| `task`, `form` | the task, and the schema of `--form` |
+| `tools`, `profile`, `ceiling`, `place` | refused with the exit code 2, because the command does nothing with them. Give what a run may do with `--policy` |
+| `result` | the last answer; with a form, what the run has handed in |
+| `outcome` | `form` or `cannot`, for a run with a form |
+| `failure` | `reason` is the `cause` of the run, and `message` its `sentence` |
+| `read` | `{"level":"stranger"}` if the run is marked |
+| `cost`, `question` | missing: the command does not know the cost, and nobody is there for a question, so each gets a no |
+
+The exit code is 0 whenever a document went out, also one with a `failure`. Each start is a new run. That one key gives one run is the work of the driver.
+
 ### Tools of the program that starts the command
 
 With `--host-tools` the program that starts the command brings tools of its own. Their names begin with `host__`. This parent has one that counts words:
