@@ -83,6 +83,9 @@ type Create struct {
 	Tags map[string]string
 	// Marked starts the run as one that has read a stranger's text.
 	Marked bool
+	// Inputs are texts of strangers, such as that of the event that started the run. Each is data apart from the task, and a
+	// run with one starts marked.
+	Inputs []Input
 	// Form is a JSON schema. With one the run ends only when the model hands in a value that fits it, or says that it cannot.
 	Form []byte
 	// Facts is a JSON text that stands before the task, as data.
@@ -223,7 +226,10 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 	if c.Window != 0 && c.Window < MinWindow {
 		return nil, fmt.Errorf("loop: a run needs a window of at least %d tokens, not %d", MinWindow, c.Window)
 	}
-	if c.OnlyForm {
+	if err := CheckInputs(c.Inputs); err != nil {
+		return nil, err
+	}
+	if c.OnlyForm || len(c.Inputs) > 0 {
 		c.Marked = true
 	}
 	if err := r.giveForm(c.Form, c.OnlyForm); err != nil {
@@ -250,6 +256,13 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 				return nil, err
 			}
 		}
+	}
+	for _, in := range c.Inputs {
+		sum, err := cfg.Store.PutBlob(ctx, []byte(in.Text))
+		if err != nil {
+			return nil, err
+		}
+		start.Inputs = append(start.Inputs, log.ToolRef{Name: in.Name, SHA256: sum})
 	}
 	for _, s := range c.System {
 		if !utf8.ValidString(s) {
@@ -302,7 +315,7 @@ func Start(ctx context.Context, cfg Config, c Create) (*Run, error) {
 		}
 	}
 	if c.Marked {
-		if err := r.mark(ctx, 0, causeTask); err != nil {
+		if err := r.mark(ctx, 0, causeOf(start)); err != nil {
 			return nil, err
 		}
 	}

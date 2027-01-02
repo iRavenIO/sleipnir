@@ -51,6 +51,7 @@ The state of a run is one file that only grows. Each line is one entry:
 | `mark` | Text from outside has entered the run |
 | `retry`, `withhold`, `compact` | The next requests are built in another way: another form, results left out, a summary or a note in place of old entries |
 | `model` | The run goes on with another model |
+| `input` | A text of a stranger that the run began with, such as that of an event |
 | `go_on` | The model had finished, and the program that holds the run wants more |
 | `resume` | The run was taken up again |
 | `end` | How the run ended, and why |
@@ -209,6 +210,7 @@ sleipnir run --mcp tracker=https://mcp.example.org/mcp --task "What is open?" --
   - Nobody is at the screen, so each question is answered "no" at once.
   - An owner or an administrator (`sleipnir.run.read_all`) lists such runs with `?owner_kind=client`, reads them, stops them and deletes them.
   - It can name its `origin`, such as one firing of a schedule. **One origin gives one run**: a create that is sent again, from anywhere and with any body, gets the run that is there. `PUT /sleipnir/v1/origins/{id}/close` makes sure that no create begins one any more, and gives the run if there is one. `GET /sleipnir/v1/runs?origin=<id>` finds it.
+  - `inputs` are texts of strangers, such as that of the event that started the run: at most four, of 256 KiB together. Each stands in the log as an entry of its own (`input`), and never in the task or the instructions. The model reads it as a JSON string, as data. A run with an input starts marked. A user can give inputs too.
   - With `"marked": true` it begins as a run that has read a stranger's text. `tags` (`schedule`, `hook`) go with each call of a model.
   - It calls models with the key of the service and with no user. Each call names its ceiling, and an answer that does not say that this ceiling holds is not read: the run ends with the cause `no_ceiling`, and no tool runs.
   - The policy in the setting `sleipnir.policy.default` holds for it, as it was when the run was made. Without that setting the create is `409 policy_required`.
@@ -415,6 +417,8 @@ No check makes a model deaf to a text that it reads. A page can hold an instruct
 The calls of one answer are decided together: the model wrote them before it read any of their results. Other tools of the caller are not held back by the mark.
 
 ### Pages
+
+`fetch.Tool.Own` is the base address of your installation of Odin. With it the tool refuses each address below `/dagr/in/`, where events come in, so that a run cannot start itself again. It compares the name of the host, so another name or the IP address of the same installation is not seen.
 
 `tool/fetch` reads one page with a GET and gives its text, at most 5 MiB and within 30 seconds. It sends no cookie and no key. It follows a redirect only to the same page, such as from `http` to `https`; any other address goes back to the model, because the policy has to decide about it.
 

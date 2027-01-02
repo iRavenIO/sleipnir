@@ -131,7 +131,7 @@ func (r *Run) markOutside(ctx context.Context) error {
 		return r.mark(ctx, 0, causeTakenUp)
 	}
 	if start, ok := r.entries[0].Body.(*log.Start); ok && start.Marked {
-		return r.mark(ctx, 0, causeTask)
+		return r.mark(ctx, 0, causeOf(start))
 	}
 	tools := map[uint64]string{}
 	for _, e := range r.entries {

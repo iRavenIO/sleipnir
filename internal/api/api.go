@@ -168,6 +168,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		ofClient
 		inForm
+		Inputs       []loop.Input    `json:"inputs"`
 		Task         string          `json:"task"`
 		Instructions string          `json:"instructions"`
 		Tools        []string        `json:"tools"`
@@ -213,6 +214,9 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 	if wrong = in.ofClient.wrong(owner.client, in.Instructions, in.Limits); wrong != "" {
 		return httpx.Invalid(wrong)
 	}
+	if loop.CheckInputs(in.Inputs) != nil {
+		return httpx.Invalid("inputs")
+	}
 	if wrong = in.inForm.wrong(len(in.Tools)); wrong != "" {
 		return httpx.Invalid(wrong)
 	}
@@ -225,7 +229,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) error {
 		servers[name] = address
 	}
 	c := loop.Create{Model: def.Model, Door: def.Door, Window: def.Window, Task: in.Task, Limits: lower, Person: !owner.client,
-		Origin: in.Origin, Tags: in.Tags, Marked: in.Marked, Form: in.Form, Facts: in.Facts, OnlyForm: in.OnlyForm}
+		Origin: in.Origin, Tags: in.Tags, Marked: in.Marked, Form: in.Form, Facts: in.Facts, OnlyForm: in.OnlyForm, Inputs: in.Inputs}
 	// The window in the settings is that of their model.
 	if owner.client && in.Model != def.Model {
 		c.Model, c.Window = in.Model, 0

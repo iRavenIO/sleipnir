@@ -27,6 +27,7 @@ const (
 	KindCompact    Kind = "compact"
 	KindModel      Kind = "model"
 	KindGoOn       Kind = "go_on"
+	KindInput      Kind = "input"
 	KindResume     Kind = "resume"
 	KindEnd        Kind = "end"
 )
@@ -68,6 +69,8 @@ func newBody(k Kind) (Body, error) {
 		return new(Compact), nil
 	case KindModel:
 		return new(Model), nil
+	case KindInput:
+		return new(Input), nil
 	case KindGoOn:
 		return new(GoOn), nil
 	case KindResume:
@@ -105,6 +108,8 @@ type Start struct {
 	Tags map[string]string `json:"tags,omitzero"`
 	// Marked says that the task itself comes from a stranger.
 	Marked bool `json:"marked,omitzero"`
+	// Inputs are texts of strangers that the run begins with. Each becomes an entry of its own.
+	Inputs []ToolRef `json:"inputs,omitzero"`
 	// Form is the digest of the JSON schema that the result has to fit. Without it the run ends with an answer.
 	Form string `json:"form,omitzero"`
 	// Facts is the digest of a JSON text that stands before the task.
@@ -153,8 +158,8 @@ func (b *Start) check(uint64) error {
 			digests = append(digests, d)
 		}
 	}
-	for _, t := range slices.Concat(b.Tools, b.Hidden) {
-		if err := need("tools.name", t.Name); err != nil {
+	for _, t := range slices.Concat(b.Tools, b.Hidden, b.Inputs) {
+		if err := need("the name of a tool or an input", t.Name); err != nil {
 			return err
 		}
 		digests = append(digests, t.SHA256)
@@ -677,6 +682,16 @@ func (b *GoOn) check(uint64) error {
 	}
 	return nil
 }
+
+// Input is a text of a stranger that the run was begun with, such as that of an event. It is data and no message.
+type Input struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
+
+func (*Input) Kind() Kind { return KindInput }
+
+func (b *Input) check(uint64) error { return first(need("name", b.Name), need("text", b.Text)) }
 
 // Resume says that the run was taken up again. Open are the numbers of the entries that nothing had closed: calls of
 // the model, calls of tools, questions.

@@ -265,6 +265,13 @@ func (b *builder) entry(entries []log.Entry, e log.Entry) error {
 			b.waiting = append(b.waiting, goOnHead+"\n"+body.Text)
 			b.release()
 		}
+	case *log.Input:
+		text, err := inputText(body)
+		if err != nil {
+			return err
+		}
+		b.waiting = append(b.waiting, text)
+		b.release()
 	case *log.ModelStart:
 		b.asked, b.late = e.Seq, false
 	case *log.Assistant:

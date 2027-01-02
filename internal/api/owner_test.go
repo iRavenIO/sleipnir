@@ -96,6 +96,7 @@ func TestCreate_WithAForm(t *testing.T) {
 		"no schema":               {`"form":{"type":"strange"}`, "form"},
 		"a schema at a distance":  {`"form":{"type":"object","$ref":"https://s.test/a.json"}`, "form"},
 		"long facts":              {form + `,"facts":"` + strings.Repeat("x", maxFacts) + `"`, "facts"},
+		"an input without a text": {`"inputs":[{"name":"event","text":""}]`, "inputs"},
 		"only a form, and none":   {`"only_form":true`, "only_form"},
 		"only a form, and a tool": {form + `,"only_form":true,"tools":["s"]`, "tools"},
 	} {
