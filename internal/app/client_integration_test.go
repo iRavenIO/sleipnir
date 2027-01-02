@@ -86,7 +86,7 @@ func TestClients(t *testing.T) {
 	}
 
 	// The key reads what its run has handed in, and a message takes it away again.
-	status, made := w.ask(t, key, "POST", "/runs", `{"task":"x","form":{"type":"object"},"facts":{"a":1},"only_form":true,"ceiling_credits":25,`+rest)
+	status, made := w.ask(t, key, "POST", "/runs", `{"task":"x","form":{"type":"object"},"facts":{"a":1},"only_form":true,"inputs":[{"name":"event","text":"`+marker+` of an event"}],"ceiling_credits":25,`+rest)
 	if status != http.StatusCreated {
 		t.Fatalf("with a form: %d %v", status, made)
 	}

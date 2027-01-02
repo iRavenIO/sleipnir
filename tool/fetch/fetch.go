@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -34,7 +35,12 @@ const (
 )
 
 // Tool reads one page with a GET and gives its text. It sends no cookie and no key.
-type Tool struct{ client *http.Client }
+type Tool struct {
+	client *http.Client
+	// Own is the base address of the installation that the run belongs to, or nil. The tool reads nothing from the door in it
+	// where events come in: a run could start itself again there.
+	Own *url.URL
+}
 
 // New gives the tool. Nil is a dialer for the public internet.
 func New(d *dial.Dialer) *Tool {
@@ -121,6 +127,9 @@ func (t *Tool) Run(ctx context.Context, call tool.Call) (tool.Result, error) {
 
 func (t *Tool) read(ctx context.Context, u *url.URL) (string, error) {
 	for range maxRedirects + 1 {
+		if t.isOwnDoor(u) {
+			return "", &tool.Failed{Text: textOwnDoor}
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if err != nil {
 			return "", err
@@ -139,6 +148,22 @@ func (t *Tool) read(ctx context.Context, u *url.URL) (string, error) {
 		u = next
 	}
 	return "", &tool.Failed{Text: "The page leads to itself again and again."}
+}
+
+const (
+	eventDoor   = "/dagr/in"
+	textOwnDoor = "This address takes events that start runs. A run may not call it. Nothing was sent."
+)
+
+// isOwnDoor says whether an address is the door of this installation where events come in, in whatever way it is written. The
+// port and the scheme do not count.
+func (t *Tool) isOwnDoor(u *url.URL) bool {
+	if t.Own == nil || !strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), strings.TrimSuffix(t.Own.Hostname(), ".")) {
+		return false
+	}
+	door := strings.ToLower(path.Join("/", t.Own.Path, eventDoor))
+	asked := strings.ToLower(path.Clean("/" + strings.ReplaceAll(u.Path, `\`, "/")))
+	return asked == door || strings.HasPrefix(asked, door+"/")
 }
 
 // answer reads what a server sent: a text, or another address of the same page.

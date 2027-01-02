@@ -173,3 +173,43 @@ func FuzzPlain(f *testing.F) {
 	base := &url.URL{Scheme: "http", Host: "h"}
 	f.Fuzz(func(_ *testing.T, b []byte) { plain(b, base) })
 }
+
+// No address leads to the door where events come in, in whatever way it is written and also through a redirect.
+func TestTheOwnDoor(t *testing.T) {
+	var asked []string
+	f, host := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		if r.URL.Path == "/odin/dagr/out" {
+			http.Redirect(w, r, "/odin/dagr/in/abc", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("hello"))
+	})
+	f.Own = &url.URL{Scheme: "https", Host: "Page.Example", Path: "/odin/"}
+	for _, path := range []string{"/odin/dagr/in/abc", "/odin/dagr/in", "/odin//dagr/./in/abc", "/odin/x/../dagr/in/abc", "/odin/%64agr/in/abc",
+		"/odin/dagr%2Fin%2Fabc", "/odin/DAGR/in/abc", `/odin/dagr\in/abc`, "/odin/dagr/in/abc?a=1#b"} {
+		if text, err := run(t, f, "http://"+host+path); err == nil || !strings.Contains(err.Error(), "takes events that start runs") {
+			t.Errorf("%s: %q, %v", path, text, err)
+		}
+	}
+	dotted := strings.Replace(host, "page.example", "PAGE.example.", 1)
+	if _, err := run(t, f, "http://"+dotted+"/odin/dagr/in/abc"); err == nil || !strings.Contains(err.Error(), "takes events") {
+		t.Errorf("with a dot behind the host: %v", err)
+	}
+	if len(asked) != 0 {
+		t.Errorf("the door was asked for %v", asked)
+	}
+	// A redirect to it comes back as an address, and the next call is refused.
+	if _, err := run(t, f, "http://"+host+"/odin/dagr/out"); err == nil || !strings.Contains(err.Error(), "Nothing was read from there") {
+		t.Errorf("a redirect: %v", err)
+	}
+	for _, path := range []string{"/odin/dagr/index", "/odin/dagr/v1/triggers", "/dagr/in/abc"} {
+		if _, err := run(t, f, "http://"+host+path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if len(asked) != 4 {
+		t.Errorf("asked for %v", asked)
+	}
+}

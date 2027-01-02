@@ -122,6 +122,9 @@ func (r *Run) steps(ctx context.Context) error {
 				return err
 			}
 		}
+		if err := r.takeInputs(ctx); err != nil {
+			return err
+		}
 		if err := r.takeItems(ctx); err != nil {
 			return err
 		}
